@@ -48,7 +48,13 @@ def compute(h: pd.DataFrame, cfg: dict) -> pd.DataFrame:
 
     churn = ((d["vol_vs50"] > T["churn_volume_min"]) & (d["ret"].abs() < T["churn_move_max"])).astype(int).where(has)
     panic = ((d["vol_vs50"] > B["panic_volume_min"]) & (d["ret"] < -B["panic_move"])).astype(int).where(has)
-    wash_date = pd.Series(np.where(has & (br < B["washout_breadth"]), d.index, pd.NaT), index=d.index)
+    # Washout for the late-cycle clock: breadth below 15% on N trading days in a row (default 2),
+    # so a one-day dip does not restart the clock. The date recorded is the last such day.
+    n_wash = int(B.get("washout_min_days", 1))
+    below = (has & (br < B["washout_breadth"])).astype(int)
+    is_wash = below.rolling(n_wash, min_periods=n_wash).sum() >= n_wash
+    d["washout_day"] = is_wash
+    wash_date = pd.Series(np.where(is_wash, d.index, pd.NaT), index=d.index)
     wash_date = pd.to_datetime(wash_date).ffill()
     d["last_washout"] = wash_date
     d["pct_from_60d_high"] = c / _w(c, 60, "max") - 1

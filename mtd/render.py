@@ -30,16 +30,39 @@ def signs(r: pd.Series, cfg: dict):
     below_high = -r["pct_from_60d_high"] * 100
     return [
         (1, "Big run up", f"{r['run125']*100:.0f}%", _band(r["run125"] * 100, 15, 25), "score", "rise from 6-month low"),
-        (2, "Late in the cycle", "no washout" if math.isnan(months) else f"{months:.1f} mo", HOT if math.isnan(months) else _band(months, 2, 4), "score", "since breadth was below 15%"),
+        (2, "Late in the cycle", "no washout" if math.isnan(months) else f"{months:.1f} mo", HOT if math.isnan(months) else _band(r["days_since_washout"], 60, 120.5), "score", "since breadth was below 15% for 2+ days in a row"),
         (3, "Price sluggish", f"{r['range15']*100:.1f}%", _band(r["range15"] * 100, 5, 8, reverse=True), "score", "15-day high–low range"),
         (4, "Far above 50 EMA", f"{r['vs50']*100:+.1f}%", _band(r["vs50"] * 100, 4, 7), "caution", "index vs its 50 EMA"),
-        (5, "Churn days", f"{int(r['churn_days20'])}", _band(r["churn_days20"], 2, 3), "score", "in last 20 sessions"),
+        (5, "Churn days", f"{int(r['churn_days20'])}", _band(r["churn_days20"], 2, 3), "score", "last 20 sessions: volume >1.2× 50-day avg, index move <0.5%"),
         (6, "Breadth divergence", f"{div:.0f} pts", _band(div, 10, 25), "score", f"breadth {r['breadth']*100:.0f}% vs peak {r['breadth_peak60']*100:.0f}%"),
         (7, "Sellers wake up", f"{r['rpp5']:.2f}", _band(r["rpp5"], 0.30, 0.45), "score", "reverse pivots / stock, 5 days"),
         (8, "5 vs 10 EMA", ema_txt, ema_col, "caution", f"gap {gap:+.2f}%"),
         (9, "Close to the high", f"{below_high:.1f}% below", _band(below_high, 2, 5, reverse=True), "gate", "60-session high · must be true"),
         (10, "My last 3 trades", "your call", "#26324B", "caution", "check your own book"),
     ]
+
+
+# Colour cut-offs shown under each card: (red, amber, calm). Red on a scored card = that factor counts.
+LEGEND = {
+    1: ("25%+", "15–25%", "under 15%"),
+    2: ("over 120 days (~4 mo)", "60–120 days", "under 60 days"),
+    3: ("under 5%", "5–8%", "over 8%"),
+    4: ("7%+ above", "4–7% above", "under 4% above"),
+    5: ("3+ days", "2 days", "0–1 day"),
+    6: ("25+ pts", "10–25 pts", "under 10 pts"),
+    7: ("0.45+", "0.30–0.45", "under 0.30"),
+    8: ("5 EMA below 10 EMA", "above by under 0.3%", "above by 0.3%+"),
+    9: ("within 2% (gate open)", "2–5% below", "over 5% below"),
+}
+
+
+def legend_html(no, small=False):
+    if no not in LEGEND:
+        return ""
+    fs = "11px" if small else "11.5px"
+    dot = lambda c: f'<span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:{c};margin-right:4px;vertical-align:-1px;border:1px solid {LINE}"></span>'
+    return "".join(f'<div style="font-size:{fs};color:{MUTED};line-height:1.45">{dot(c)}{html.escape(t)}</div>'
+                   for c, t in zip((HOT, WARM, CALM), LEGEND[no]))
 
 
 AUDIT_COLS = [  # (column in signals frame, header, format)
@@ -84,6 +107,79 @@ def audit_table(S: pd.DataFrame, days: int = 90) -> str:
             cells.append(f"<td>{html.escape(t)}</td>")
         rows.append(f"<tr><td>{d:%d %b %Y}</td>{''.join(cells)}</tr>")
     return f'<div class="audit"><table><tr><th>Date</th>{head}</tr>{"".join(rows)}</table></div>'
+
+
+
+def guide_html(cfg: dict) -> str:
+    """Plain-language reference: every rule on the page, with the numbers taken from config.json."""
+    T, B, U = cfg["top"], cfg["bottom"], cfg["universe"]
+    pc = lambda x: f"{x*100:g}%"
+    nw = int(B.get("washout_min_days", 1))
+    lo, hi = U["min_avg_traded_value_rs"] / 1e7, U["max_avg_traded_value_rs"] / 1e7
+    sec = lambda title, rows: (f'<div class="gsec"><h3>{title}</h3><table class="gt">'
+                               + "".join(f"<tr><td>{a}</td><td>{b}</td></tr>" for a, b in rows) + "</table></div>")
+    status = sec("Status line (top box) — checked in this order", [
+        ("<b>BUY CONFIRMED</b>", f"Bottom score reached {B['zone_score']}+ at some point in the last 15 sessions, and today the index "
+                                 "closed back above its 21 EMA after being at or below it yesterday. The bottom has been tested and price has turned up."),
+        ("<b>TOP ZONE</b>", f"Top score is {T['zone_score']} or more out of 6, and the index is within {pc(T['near_high_pct'])} of its 60-session high. "
+                            "Conditions look like past market tops."),
+        ("<b>BOTTOM ZONE</b>", f"Bottom score is {B['zone_score']} or more out of 6. Selling looks exhausted, but price has not turned yet."),
+        ("<b>EXIT RULE ON</b>", f"Breadth below {pc(cfg['exit_breadth'])} AND sellers outnumber buyers (net pocket pivots below zero). The market is weak."),
+        ("<b>NO SIGNAL</b>", "None of the above."),
+    ])
+    top = sec(f"Top score — 6 factors, zone at {T['zone_score']}+ (solid-border boxes)", [
+        ("Gate · 9 Close to the high", f"Index close within {pc(T['near_high_pct'])} of its highest close in the last 60 sessions. "
+                                        "If this is not true the top score is 0, whatever the other boxes show."),
+        ("T1 · 1 Big run up", f"Index close more than {pc(T['big_run_min'])} above the lowest low of the previous 125 sessions (about 6 months)."),
+        ("T2 · 3 Price sluggish", f"Highest close ÷ lowest close over the last 15 sessions is less than {pc(T['stall_range_max'])} apart. Price has stalled."),
+        ("T3 · 5 Churn days", f"{T['churn_days_min']}+ churn days in the last 20 sessions. A churn day = total shares traded across the universe is more than "
+                              f"{T['churn_volume_min']}× its 50-day average, while the index closes less than {pc(T['churn_move_max'])} up or down. "
+                              "Heavy volume that does not move price — distribution."),
+        ("T4 · 6 Breadth divergence", f"Breadth is more than {T['divergence_points']*100:g} points below its highest level of the last 60 sessions. "
+                                      "The index is near its high but fewer stocks are taking part."),
+        ("T5 · 7 Sellers wake up", f"Reverse pocket pivots over the last 5 sessions, per stock, above {T['sellers_rpp_min']}. Big volume on down days."),
+        ("T6 · 2 Late in the cycle", f"More than {T['late_cycle_days']} calendar days since the last washout (or no washout on record). "
+                                     "Rallies this old are more fragile."),
+    ])
+    caution = sec("Caution boxes — context only, never scored (dashed border)", [
+        ("4 Far above 50 EMA", f"Index more than {pc(cfg['caution']['far_above_50ema'])} above its 50 EMA = stretched; a 1–2 week pullback is common."),
+        ("8 5 vs 10 EMA", "5-day EMA below the 10-day EMA = short-term momentum has turned down. Use alongside the score, not on its own."),
+        ("10 My last 3 trades", "Your own check: if your last three trades failed, the market may be turning before the numbers show it."),
+    ])
+    bottom = sec(f"Bottom score — 6 factors, zone at {B['zone_score']}+ (chips under Bottom signs; green = on)", [
+        ("B1 Washout", f"Breadth fell below {pc(B['washout_breadth'])} on any day in the last 10 sessions."),
+        ("B2 Capitulation", f"Reverse pocket pivots per stock (5-day) went above {B['capitulation_rpp']} on any day in the last 10 sessions. Mass selling on volume."),
+        ("B3 Oversold", f"Index closed more than {pc(B['oversold_vs_21ema'])} below its 21 EMA on any day in the last 10 sessions."),
+        ("B4 Depth", f"Index is more than {pc(B['depth_vs_125d_high'])} below its highest close of the last 125 sessions."),
+        ("B5 Panic volume", f"On any day in the last 10 sessions, volume was more than {B['panic_volume_min']}× the 50-day average while the index fell more than {pc(B['panic_move'])}."),
+        ("B6 Sellers fading", f"Today's 5-day reverse pocket pivots per stock are less than {pc(B['sellers_fading_ratio'])} of their peak in the last 10 sessions. Selling is drying up."),
+    ])
+    terms = sec("Terms", [
+        ("Universe", f"All NSE EQ-series stocks whose average daily traded value over the last 50 sessions is between ₹{lo:g} Cr and ₹{hi:,.0f} Cr, "
+                     "with some trading on every one of those 50 days. Traded value = volume × average of open and close. Same rule as the Excel macro."),
+        ("Index", f"{cfg['index_name']} (NSE closing values)."),
+        ("Breadth", "% of universe stocks whose close is above their own 21-day EMA."),
+        ("Washout", f"Breadth below {pc(B['washout_breadth'])} on {nw} trading day{'s' if nw > 1 else ''} in a row. Resets the late-cycle clock (T6). "
+                    "(The bottom factor B1 counts any single day.)"),
+        ("Pocket pivot (PP)", "Stock closes up (above its open or above yesterday's close) on volume higher than any down-day volume of the previous 10 sessions. A buyer footprint."),
+        ("Reverse pocket pivot (RPP)", "Stock closes down (below its open or below yesterday's close) on volume higher than any up-day volume of the previous 10 sessions. A seller footprint."),
+        ("PP / RPP per stock, 5 days", "Number of PPs (or RPPs) over the last 5 sessions ÷ average number of stocks in the universe."),
+        ("Net pocket pivots", "5-day PP per stock minus 5-day RPP per stock. Below zero = sellers are winning."),
+        ("EMA", "Exponential moving average of closes. 21 EMA for stocks starts from the simple average of the first 21 closes, as in the macro."),
+        ("Volume vs 50d", "Total shares traded across the universe today ÷ average daily total of the last 50 sessions."),
+    ])
+    colours = sec("Colours", [
+        ("Red", "On a solid-border box: that factor counts in the top score. On box 9: the gate is open. On dashed boxes: the caution is live."),
+        ("Amber", "Getting close to the trigger — watch it."),
+        ("Calm (slate)", "Well away from the trigger."),
+        ("Green chip", "That bottom factor is on."),
+    ])
+    data = sec("Data and timing", [
+        ("Source", "NSE end-of-day files (full bhavcopy and index closing values), downloaded automatically. No Excel needed."),
+        ("Refresh", "Tuesday to Saturday mornings at about 6:15 and 8:45 IST, with the previous session's data. If NSE has not published yet, the next run picks it up."),
+        ("Check against Excel", "The footer compares the dashboard with the macro's own numbers wherever both exist."),
+    ])
+    return f'<details class="guide" open><summary>How to read this dashboard — definitions</summary>{status}{top}{caution}{bottom}{terms}{colours}{data}</details>'
 
 
 def bottom_signs(r: pd.Series):
@@ -164,7 +260,8 @@ def page(S: pd.DataFrame, cfg: dict, meta: dict) -> str:
         border = {"score": f"1.5px solid {TXT}", "gate": "1.5px solid transparent", "caution": f"1.5px dashed {TXT}"}[kind]
         cards.append(f'<div class="card" style="border:{border}"><div class="ct"><span class="no">{no}</span>{html.escape(name)}</div>'
                      f'<div class="cv" style="background:{col};color:{TXT_ON.get(col, TXT)}">{html.escape(val)}</div>'
-                     f'<div class="sub">{html.escape(hint)}</div></div>')
+                     f'<div class="sub">{html.escape(hint)}</div>'
+                     f'<div class="leg">{legend_html(no)}</div></div>')
     bots = "".join(f'<div class="bchip" style="background:{GOOD if on else CALM};color:{"#fff" if on else TXT}">'
                    f'<b>{html.escape(n)}</b><span>{html.escape(h)}</span></div>' for n, on, h in bottom_signs(r))
 
@@ -208,6 +305,11 @@ h1{{font-size:28px;margin:0 0 4px;letter-spacing:-.3px}} h2{{font-size:17px;marg
 .card{{background:{CARD};border-radius:12px;padding:13px;display:flex;flex-direction:column;gap:8px}}
 .ct{{font-weight:600;font-size:15px;display:flex;align-items:center;gap:8px}}
 .no{{display:inline-flex;width:24px;height:24px;border-radius:12px;background:{TXT};color:{BG};font-size:12px;align-items:center;justify-content:center;flex-shrink:0}}
+.guide{{background:{CARD};border-radius:12px;padding:14px 18px;margin-top:28px}} .guide summary{{font-size:17px;font-weight:700;cursor:pointer}}
+.gsec h3{{font-size:14.5px;margin:18px 0 6px;color:{WARM}}} .gt{{width:100%;border-collapse:collapse;font-size:13.5px;line-height:1.45}}
+.gt td{{padding:6px 8px;border-top:1px solid {LINE};vertical-align:top}} .gt td:first-child{{width:28%;color:{TXT};font-weight:600}} .gt td:last-child{{color:#C9D1DE}}
+@media(max-width:640px){{.gt td{{display:block;width:auto!important;border:0;padding:3px 0}} .gt tr{{display:block;border-top:1px solid {LINE};padding:6px 0}}}}
+.leg{{border-top:1px solid {LINE};padding-top:6px;margin-top:auto}} .leg:empty{{display:none}}
 .cv{{font-size:17px;font-weight:700;border-radius:6px;padding:7px;text-align:center}}
 .bots{{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}}
 .bchip{{border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:3px;font-size:14px}} .bchip span{{font-size:12px;opacity:.85}}
@@ -238,6 +340,7 @@ a.dl{{color:{WARM}}}
 <div class="chart"><div class="lab">Bottom score (0–6)</div>{ch_bot}</div>
 <h2>Recent signal changes</h2>
 <table>{log}</table>
+{guide_html(cfg)}
 <h2>Last {min(90, int(S['breadth'].notna().sum()))} sessions: key values for checking</h2>
 <div class="sub" style="margin-bottom:8px">For a periodic check against the Excel macro. "Source" shows whether a day came from your workbook (excel) or was computed here.
 <a class="dl" href="recent_90_days.csv" download>Download as CSV</a> (opens in Excel).</div>
@@ -257,7 +360,7 @@ def email(S: pd.DataFrame, cfg: dict, meta: dict, url: str = "") -> tuple:
     rows = "".join(
         f'<tr><td {td}>{no}. {html.escape(name)}</td>'
         f'<td {td}><span style="background:{col};color:{TXT_ON.get(col, TXT)};padding:3px 9px;border-radius:4px;font-weight:600">{html.escape(val)}</span></td>'
-        f'<td {td}><span style="color:{MUTED};font-size:12px">{html.escape(hint)}</span></td></tr>'
+        f'<td {td}><span style="color:{MUTED};font-size:12px">{html.escape(hint)}</span>{legend_html(no, small=True)}</td></tr>'
         for no, name, val, col, kind, hint in signs(r, cfg))
     bot_on = ", ".join(n for n, on, _ in bottom_signs(r) if on) or "none"
     link = f'<p style="margin:16px 0 0"><a href="{html.escape(url)}" style="color:{WARM}">Open the full dashboard</a></p>' if url else ""

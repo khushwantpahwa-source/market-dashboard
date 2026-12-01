@@ -21,6 +21,7 @@
   },
   "bottom": {
     "washout_breadth": 0.15,
+    "washout_min_days": 2,
     "capitulation_rpp": 0.80,
     "oversold_vs_21ema": 0.05,
     "depth_vs_125d_high": 0.10,
