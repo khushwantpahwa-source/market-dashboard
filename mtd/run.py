@@ -42,7 +42,7 @@ def weekdays(start: dt.date, end: dt.date):
 def load_panel() -> pd.DataFrame:
     if PANEL.exists():
         return pd.read_csv(PANEL, parse_dates=["date"])
-    return pd.DataFrame(columns=["date", "symbol", "series", "close", "volume", "value_lakh"])
+    return pd.DataFrame(columns=["date", "symbol", "series", "open", "close", "volume", "value_lakh"])
 
 
 def fetch_days(sess, days, cfg, want_index=True, log=print):
@@ -75,6 +75,9 @@ def main(argv=None):
         sess = nse.session()
         try:
             # 1. Make sure enough stock history exists for 21 EMAs and 50-day averages.
+            if len(panel) and "open" not in panel.columns:
+                print("Stock file has no open prices (older version): reloading it.")
+                panel = panel.iloc[0:0]
             n_have = panel["date"].nunique() if len(panel) else 0
             back = a.backfill or (0 if n_have >= MIN_PANEL_DAYS else 220)
             if back:
@@ -107,7 +110,7 @@ def main(argv=None):
             problems.append(f"Data update failed: {e}")
             print("ERROR:", e, file=sys.stderr)
 
-    if len(panel):
+    if len(panel) and "open" in panel.columns:
         try:
             # (Re)compute every computed day, so a change in config.json applies to all of them.
             pdates = set(panel["date"])
@@ -165,6 +168,13 @@ def main(argv=None):
     cols = ["close", "breadth", "top_score", "bottom_score", "exit_rule", "buy_confirmed", "ema5_above_10", "status"]
     S[S["breadth"].notna()][cols].to_csv(ROOT / "data" / "signals.csv", float_format="%.4f")
     (DOCS / ".nojekyll").write_text("")
+    A = render.audit_frame(S, 90)
+    A["exit_rule"] = A["exit_rule"].map({True: "ON", False: ""})
+    for c in ("n_stocks", "n_mom", "pp", "rpp", "top_score", "bottom_score"):
+        A[c] = A[c].round().astype("Int64")
+    A.columns = [h for _, h, _ in render.AUDIT_COLS]
+    A.index.name = "Date"
+    A.to_csv(DOCS / "recent_90_days.csv", float_format="%.4f")
     print("Page written. Latest:", last, S.loc[pd.Timestamp(last), "status"] or "no signal")
 
     user, pwd, to = (os.environ.get(k) for k in ("GMAIL_USER", "GMAIL_APP_PASSWORD", "MAIL_TO"))

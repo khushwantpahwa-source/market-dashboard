@@ -42,6 +42,50 @@ def signs(r: pd.Series, cfg: dict):
     ]
 
 
+AUDIT_COLS = [  # (column in signals frame, header, format)
+    ("close", "Index close", "{:,.2f}"),
+    ("n_stocks", "Stocks", "{:,.0f}"),
+    ("n_mom", "Above 21 EMA", "{:,.0f}"),
+    ("breadth", "Breadth %", "{:.1%}"),
+    ("pp", "PP", "{:,.0f}"),
+    ("rpp", "Rev PP", "{:,.0f}"),
+    ("pp5", "PP 5d / stock", "{:.3f}"),
+    ("rpp5", "Rev PP 5d / stock", "{:.3f}"),
+    ("vol_vs50", "Volume vs 50d", "{:.2f}"),
+    ("vs21", "Index vs 21 EMA", "{:+.2%}"),
+    ("vs50", "Index vs 50 EMA", "{:+.2%}"),
+    ("top_score", "Top score", "{:.0f}"),
+    ("bottom_score", "Bottom score", "{:.0f}"),
+    ("exit_rule", "Exit rule", None),
+    ("status", "Status", None),
+    ("source", "Source", None),
+]
+
+
+def audit_frame(S: pd.DataFrame, days: int = 90) -> pd.DataFrame:
+    A = S[S["breadth"].notna()].tail(days).copy()
+    return A[[c for c, _, _ in AUDIT_COLS]].iloc[::-1]
+
+
+def audit_table(S: pd.DataFrame, days: int = 90) -> str:
+    A = audit_frame(S, days)
+    head = "".join(f"<th>{h}</th>" for _, h, _ in AUDIT_COLS)
+    rows = []
+    for d, r in A.iterrows():
+        cells = []
+        for c, _, f in AUDIT_COLS:
+            v = r[c]
+            if c == "exit_rule":
+                t = "ON" if v else ""
+            elif f is None:
+                t = "" if (v is None or (isinstance(v, float) and math.isnan(v))) else str(v)
+            else:
+                t = "" if pd.isna(v) else f.format(v)
+            cells.append(f"<td>{html.escape(t)}</td>")
+        rows.append(f"<tr><td>{d:%d %b %Y}</td>{''.join(cells)}</tr>")
+    return f'<div class="audit"><table><tr><th>Date</th>{head}</tr>{"".join(rows)}</table></div>'
+
+
 def bottom_signs(r: pd.Series):
     return [
         ("Washout", r["B1_washout"], "breadth <15% in last 10 days"),
@@ -172,6 +216,10 @@ h1{{font-size:28px;margin:0 0 4px;letter-spacing:-.3px}} h2{{font-size:17px;marg
 table{{width:100%;border-collapse:collapse;background:{CARD};border-radius:12px;overflow:hidden;font-size:14px}}
 td{{padding:9px 12px;border-bottom:1px solid {LINE}}} .pill{{padding:3px 9px;border-radius:5px;font-weight:600;font-size:12.5px}}
 .foot{{color:{MUTED};font-size:12.5px;margin-top:26px;line-height:1.5}}
+.audit{{overflow:auto;max-height:620px;border-radius:12px}} .audit table{{font-size:12.5px;white-space:nowrap}}
+.audit th{{position:sticky;top:0;background:{LINE};text-align:right;padding:8px 10px;font-weight:600}} .audit td{{text-align:right;padding:6px 10px}}
+.audit th:first-child,.audit td:first-child{{text-align:left;position:sticky;left:0;background:{CARD}}} .audit th:first-child{{background:{LINE};z-index:2}}
+a.dl{{color:{WARM}}}
 .legend span{{display:inline-block;padding:2px 9px;border-radius:4px;margin-right:4px;font-size:12px;font-weight:600}}
 </style></head><body><div class="wrap">
 <h1>Market Top &amp; Bottom Dashboard</h1>
@@ -190,6 +238,10 @@ td{{padding:9px 12px;border-bottom:1px solid {LINE}}} .pill{{padding:3px 9px;bor
 <div class="chart"><div class="lab">Bottom score (0–6)</div>{ch_bot}</div>
 <h2>Recent signal changes</h2>
 <table>{log}</table>
+<h2>Last {min(90, int(S['breadth'].notna().sum()))} sessions: key values for checking</h2>
+<div class="sub" style="margin-bottom:8px">For a periodic check against the Excel macro. "Source" shows whether a day came from your workbook (excel) or was computed here.
+<a class="dl" href="recent_90_days.csv" download>Download as CSV</a> (opens in Excel).</div>
+{audit_table(S, 90)}
 <div class="foot">Data: NSE end-of-day bhavcopy and index files. Universe: NSE stocks with 50-day average traded value of ₹{cfg['universe']['min_avg_traded_value_rs']/1e7:,.0f} crore – ₹{cfg['universe']['max_avg_traded_value_rs']/1e7:,.0f} crore.
 Updated {meta.get('updated','')}. {val_txt}<br>A guide for judgement, not a guarantee.</div>
 </div></body></html>"""

@@ -62,6 +62,7 @@ def bhavcopy(s: requests.Session, d: dt.date) -> pd.DataFrame:
         "date": pd.Timestamp(d),
         "symbol": df["SYMBOL"],
         "series": df["SERIES"],
+        "open": pd.to_numeric(df["OPEN_PRICE"], errors="coerce"),
         "close": pd.to_numeric(df["CLOSE_PRICE"], errors="coerce"),
         "volume": pd.to_numeric(df["TTL_TRD_QNTY"], errors="coerce"),
         "value_lakh": pd.to_numeric(df["TURNOVER_LACS"], errors="coerce"),

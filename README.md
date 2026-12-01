@@ -6,6 +6,8 @@ Every weekday morning GitHub runs this project for you:
 2. Rebuilds your macro's daily totals for stocks with a 50-day average traded value of ₹2 crore – ₹1,000 crore
    (your macro's "2L to 10Cr", which measures traded value in units of ₹100):
    breadth (% above 21 EMA), pocket pivots, reverse pocket pivots, volume ratios.
+   The stock rules follow your `Stock_Model_VM_2L_to_10Cr.xlsb` (sheet P1): value = volume × average(open, close);
+   pocket / reverse pivots judged against both the open and the previous close; 21 EMA seeded with a 21-day average.
 3. Computes the tightened top score, bottom score, exit rule, BUY CONFIRMED and the 5/10 EMA reading:
    the same rules as `Market_Results_2L_to_10Cr_with_Signals_tightened.xlsx`.
 4. Publishes the dashboard web page and, if set up, emails you a summary.

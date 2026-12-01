@@ -34,6 +34,9 @@ def derive(h: pd.DataFrame) -> pd.DataFrame:
     d["rpp5"] = (h["rpp"].rolling(5).sum() / n.rolling(5).mean()).where(has)  # Summary AG
     d["breadth"] = (h["n_mom"] / n).where(has)                       # Summary AJ
     d["net_pp"] = d["pp5"] - d["rpp5"]
+    for c in ("n_stocks", "n_mom", "pp", "rpp", "source"):   # raw daily totals, for the audit table
+        if c in h.columns:
+            d[c] = h[c]
     return d
 
 

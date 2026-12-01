@@ -1,49 +1,65 @@
 """Rebuild the macro's daily market totals ('Run Results') from stock-level data.
 
-For each day, a stock QUALIFIES when its 50-day average traded value is
-between Rs 2 crore and Rs 1,000 crore (settings in config.json; the macro's
-'2L to 10Cr' measured in units of Rs 100). Over the qualifying
-stocks we count:
-  n_stocks      number of qualifying stocks
-  vol_day_*     today's volume (shares / Rs crore)
-  vol15_*, vol50_* sum of each stock's last 15 / 50 days of volume
-  pp            pocket pivots: up day with volume above the highest down-day
-                volume of the prior 10 days (O'Neil / Morales)
-  rpp           reverse pocket pivots: down day with volume above the highest
-                up-day volume of the prior 10 days
-  n_mom         stocks closing above their own 21-day EMA (breadth)
+Follows the formulas of Stock_Model_VM_2L_to_10Cr.xlsb, sheet P1, for each stock:
+  value (Rs Cr)  = volume x average(open, close) / 1e7                      (col L)
+  qualifies      = 50-day average value between 2 and 1,000 crore, and the
+                   stock traded on each of those 50 days                     (col X)
+  fall volume    = volume if close <= open AND close <= previous close      (col Q)
+  pocket pivot   = (close > open OR close > previous close) AND
+                   volume > highest fall volume of the prior 10 days         (col S)
+  positive vol.  = volume if close > open AND close > previous close        (col T)
+  reverse pivot  = (close < open OR close < previous close) AND
+                   volume > highest positive volume of the prior 10 days     (col V)
+  21 EMA         = starts at the average of the first 21 closes, then
+                   EMA with factor 2/22                                     (col K)
+  momentum       = close > 21 EMA                                            (col AH)
+Totals are summed over qualifying stocks for each day (cols X..AF, AH).
 """
+import numpy as np
 import pandas as pd
 
 COLS = ["n_stocks", "vol_day_cnt", "vol_day_val", "vol15_cnt", "vol50_cnt",
         "vol15_val", "vol50_val", "pp", "rpp", "n_mom"]
 
 
+def _ema_sma_seed(x: pd.Series, n: int = 21) -> pd.Series:
+    v = x.to_numpy(dtype=float)
+    out = np.full(len(v), np.nan)
+    if len(v) >= n:
+        k = 2 / (n + 1)
+        out[n - 1] = v[:n].mean()
+        for i in range(n, len(v)):
+            out[i] = v[i] * k + out[i - 1] * (1 - k)
+    return pd.Series(out, index=x.index)
+
+
 def features(panel: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     u = cfg["universe"]
     p = panel[panel["series"].isin(u["series"])].sort_values(["symbol", "date"]).copy()
+    if "open" not in p.columns:
+        raise RuntimeError("stock data has no open prices; run the workflow once with backfill 220")
     g = p.groupby("symbol", sort=False)
-    p["prev_close"] = g["close"].shift(1)
-    p["up"] = p["close"] > p["prev_close"]
-    p["down"] = p["close"] < p["prev_close"]
-    p["ema21"] = g["close"].transform(lambda x: x.ewm(span=21, adjust=False).mean())
-    p["value_rs"] = p["value_lakh"] * 1e5
-    p["value_cr"] = p["value_lakh"] / 100
+    prev = g["close"].shift(1)
+    o, c, vol = p["open"], p["close"], p["volume"]
+    p["value_cr"] = vol * (o + c) / 2 / 1e7
     w = u["avg_window_days"]
-    p["avg_value"] = g["value_rs"].transform(lambda x: x.rolling(w, min_periods=w).mean())
+    p["avg_value_rs"] = g["value_cr"].transform(lambda x: x.rolling(w, min_periods=w).sum()) / w * 1e7
+    p["min_vol"] = g["volume"].transform(lambda x: x.rolling(w, min_periods=w).min())
     for n in (15, 50):
         p[f"vol{n}_cnt"] = g["volume"].transform(lambda x: x.rolling(n, min_periods=1).sum())
         p[f"vol{n}_val"] = g["value_cr"].transform(lambda x: x.rolling(n, min_periods=1).sum())
     lb = cfg["pivot_lookback_days"]
-    p["down_vol"] = p["volume"].where(p["down"], 0)
-    p["up_vol"] = p["volume"].where(p["up"], 0)
-    # needs a full lookback window of prior days (no pivots on a stock's first days of data)
-    p["max_down_vol"] = g["down_vol"].transform(lambda x: x.shift(1).rolling(lb, min_periods=lb).max())
-    p["max_up_vol"] = g["up_vol"].transform(lambda x: x.shift(1).rolling(lb, min_periods=lb).max())
-    p["pp"] = p["up"] & p["max_down_vol"].notna() & (p["volume"] > p["max_down_vol"])
-    p["rpp"] = p["down"] & p["max_up_vol"].notna() & (p["volume"] > p["max_up_vol"])
-    p["above21"] = p["close"] > p["ema21"]
-    p["qualifies"] = p["avg_value"].between(u["min_avg_traded_value_rs"], u["max_avg_traded_value_rs"])
+    p["fall_vol"] = vol.where((c <= o) & (c <= prev), 0)
+    p["pos_vol"] = vol.where((c > o) & (c > prev), 0)
+    p["max_fall"] = p.groupby("symbol", sort=False)["fall_vol"].transform(lambda x: x.shift(1).rolling(lb, min_periods=1).max())
+    p["max_pos"] = p.groupby("symbol", sort=False)["pos_vol"].transform(lambda x: x.shift(1).rolling(lb, min_periods=1).max())
+    has_prev = prev.notna()
+    p["pp"] = has_prev & ((c > o) | (c > prev)) & (vol > p["max_fall"].fillna(0))
+    p["rpp"] = has_prev & ((c < o) | (c < prev)) & (vol > p["max_pos"].fillna(0))
+    p["ema21"] = g["close"].transform(_ema_sma_seed)
+    p["above21"] = c > p["ema21"]
+    p["qualifies"] = (p["avg_value_rs"].between(u["min_avg_traded_value_rs"], u["max_avg_traded_value_rs"])
+                      & (p["min_vol"] > 0))
     return p
 
 
