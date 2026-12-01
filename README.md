@@ -3,7 +3,8 @@
 Every weekday morning GitHub runs this project for you:
 
 1. Downloads NSE's end-of-day files (all stocks + index closes) for the previous trading day.
-2. Rebuilds your macro's daily totals for stocks with a 50-day average traded value of ₹2 lakh – ₹10 crore:
+2. Rebuilds your macro's daily totals for stocks with a 50-day average traded value of ₹2 crore – ₹1,000 crore
+   (your macro's "2L to 10Cr", which measures traded value in units of ₹100):
    breadth (% above 21 EMA), pocket pivots, reverse pocket pivots, volume ratios.
 3. Computes the tightened top score, bottom score, exit rule, BUY CONFIRMED and the 5/10 EMA reading:
    the same rules as `Market_Results_2L_to_10Cr_with_Signals_tightened.xlsx`.
@@ -35,16 +36,29 @@ After that it runs by itself at 06:15 IST (retry 08:45 IST), Tuesday–Saturday.
 
 ## Check it matches your Excel macro
 
-The first run writes `data/validation.csv`: your macro's numbers next to the rebuilt ones for the same days
-(stock count, breadth, pivots, volumes). The page footer shows the average gap. Small differences are normal
-(e.g. which series are included); a large gap means a definition differs — adjust `config.json`.
+The first run (with backfill) re-creates about 160 past days that your macro already calculated, and compares:
+
+- `data/validation.csv`: your macro's daily totals next to the rebuilt ones (stocks, breadth, pivots, volumes).
+- `data/validation_signals.csv`: top score, bottom score, exit rule and status from each, day by day.
+
+The page footer summarises both. **Pass marks:**
+
+| Check | Pass |
+|---|---|
+| Stock count | within 3% on average |
+| Breadth | within 2 points on average |
+| Top score, bottom score, status | same on 95%+ of days |
+| Exit rule | same on 97%+ of days |
+
+If a check fails, a definition differs from your macro (for example which series are included, or how the 50-day
+average is taken). Send the two CSV files to Claude to pin down the difference, then adjust `config.json`.
 
 ## Settings — `config.json`
 
 | Setting | Meaning |
 |---|---|
 | `index_name` | Index as named in NSE's index file (default `Nifty Smallcap 100`) |
-| `universe` | ₹2 lakh – ₹10 crore 50-day average traded value; `series` `["EQ"]` (add `"BE"` to include trade-to-trade stocks) |
+| `universe` | ₹2 crore – ₹1,000 crore 50-day average traded value (in rupees: 20000000 – 10000000000); `series` `["EQ"]` (add `"BE"` to include trade-to-trade stocks) |
 | `top`, `bottom`, `exit_breadth` | The thresholds from the tightened model (same as the yellow cells in Excel) |
 
 Edit the file on GitHub (pencil icon) and commit; the next run uses the new values.

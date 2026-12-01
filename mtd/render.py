@@ -138,8 +138,13 @@ def page(S: pd.DataFrame, cfg: dict, meta: dict) -> str:
                   f'<td>{c:,.0f}</td></tr>' for d, s, c in zip(changes.index, changes["status"], changes["close"]))
 
     v = meta.get("validation")
-    val_txt = (f"Rebuilt totals vs your Excel macro over {v['days']} overlapping days: breadth within {v['breadth_pts']:.1f} pts on average, "
-               f"stock count within {v['n_stocks_pct']:.1f}%." if v else "")
+    val_txt = ""
+    if v:
+        val_txt = (f"<br><b>Check against your Excel macro</b> ({v['days']} overlapping days): breadth differs by {v['breadth_pts']:.1f} pts on average, "
+                   f"stock count by {v['n_stocks_pct']:.1f}%.")
+        if "sig_days" in v:
+            val_txt += (f" Signals on {v['sig_days']} days: top score same on {v['top_match']:.0f}%, bottom score {v['bottom_match']:.0f}%, "
+                        f"exit rule {v['exit_match']:.0f}%, status {v['status_match']:.0f}%.")
     stale = meta.get("stale")
     stale_html = f'<div class="warn">{html.escape(stale)}</div>' if stale else ""
 
@@ -185,7 +190,7 @@ td{{padding:9px 12px;border-bottom:1px solid {LINE}}} .pill{{padding:3px 9px;bor
 <div class="chart"><div class="lab">Bottom score (0–6)</div>{ch_bot}</div>
 <h2>Recent signal changes</h2>
 <table>{log}</table>
-<div class="foot">Data: NSE end-of-day bhavcopy and index files. Universe: NSE stocks with 50-day average traded value of ₹2 lakh – ₹10 crore.
+<div class="foot">Data: NSE end-of-day bhavcopy and index files. Universe: NSE stocks with 50-day average traded value of ₹{cfg['universe']['min_avg_traded_value_rs']/1e7:,.0f} crore – ₹{cfg['universe']['max_avg_traded_value_rs']/1e7:,.0f} crore.
 Updated {meta.get('updated','')}. {val_txt}<br>A guide for judgement, not a guarantee.</div>
 </div></body></html>"""
 

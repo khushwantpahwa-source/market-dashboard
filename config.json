@@ -1,8 +1,8 @@
 {
   "index_name": "Nifty Smallcap 100",
   "universe": {
-    "min_avg_traded_value_rs": 200000,
-    "max_avg_traded_value_rs": 100000000,
+    "min_avg_traded_value_rs": 20000000,
+    "max_avg_traded_value_rs": 10000000000,
     "avg_window_days": 50,
     "series": ["EQ"]
   },

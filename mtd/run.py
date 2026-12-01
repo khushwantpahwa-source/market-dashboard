@@ -93,21 +93,11 @@ def main(argv=None):
                 panel = pd.concat([panel] + frames, ignore_index=True)
             panel = panel.drop_duplicates(["date", "symbol", "series"], keep="last")
             if idx:
-                tot = aggregate.daily_totals(panel, cfg, dates=idx.keys())
-                new = pd.DataFrame(idx).T.join(tot)
+                new = pd.DataFrame(idx).T
                 new["source"] = "computed"
                 new.index.name = "date"
                 hist = pd.concat([hist, new]).sort_index()
                 hist = hist[~hist.index.duplicated(keep="last")]
-            # 3. Compare rebuilt totals with the Excel macro's numbers on overlapping days.
-            if back:
-                ex = hist[hist["source"] == "excel"]
-                ov = [d for d in panel["date"].drop_duplicates() if d in ex.index]
-                ov = sorted(ov)[60:]  # skip warm-up days
-                if ov:
-                    tot = aggregate.daily_totals(panel, cfg, dates=ov)
-                    cmp = ex.loc[tot.index, aggregate.COLS].add_prefix("excel_").join(tot.add_prefix("rebuilt_"))
-                    cmp.to_csv(VALID)
             # keep the stock file small
             keep = sorted(panel["date"].unique())[-KEEP_DAYS:]
             panel = panel[panel["date"].isin(keep)]
@@ -117,13 +107,52 @@ def main(argv=None):
             problems.append(f"Data update failed: {e}")
             print("ERROR:", e, file=sys.stderr)
 
+    if len(panel):
+        try:
+            # (Re)compute every computed day, so a change in config.json applies to all of them.
+            pdates = set(panel["date"])
+            comp = [d for d in hist.index[hist["source"] == "computed"] if d in pdates]
+            if comp:
+                tot = aggregate.daily_totals(panel, cfg, dates=comp)
+                hist.loc[tot.index, aggregate.COLS] = tot[aggregate.COLS].values
+                hist.to_csv(HIST, float_format="%.6f")
+            # Compare rebuilt totals with the Excel macro's numbers on overlapping days.
+            ex = hist[hist["source"] == "excel"]
+            ov = sorted(d for d in pdates if d in ex.index)[60:]  # skip warm-up days
+            if ov:
+                tot = aggregate.daily_totals(panel, cfg, dates=ov)
+                ex.loc[tot.index, aggregate.COLS].add_prefix("excel_").join(tot.add_prefix("rebuilt_")).to_csv(VALID)
+        except Exception as e:
+            problems.append(f"Recalculation failed: {e}")
+            print("ERROR:", e, file=sys.stderr)
+
     if VALID.exists():
         v = pd.read_csv(VALID, parse_dates=["date"]).set_index("date")
-        meta["validation"] = {
+        val = {
             "days": len(v),
             "breadth_pts": float(((v.rebuilt_n_mom / v.rebuilt_n_stocks) - (v.excel_n_mom / v.excel_n_stocks)).abs().mean() * 100),
             "n_stocks_pct": float(((v.rebuilt_n_stocks / v.excel_n_stocks) - 1).abs().mean() * 100),
         }
+        # Decision-level check: signals from rebuilt totals vs signals from the macro's totals, same days.
+        alt = hist.copy()
+        alt.loc[v.index, aggregate.COLS] = v[[f"rebuilt_{c}" for c in aggregate.COLS]].values
+        S_x, S_r = signals.compute(hist, cfg), signals.compute(alt, cfg)
+        days = v.index[60:] if len(v) > 80 else v.index  # let 60-day windows fill with rebuilt data
+        cmp = pd.DataFrame({
+            "excel_top": S_x.loc[days, "top_score"], "rebuilt_top": S_r.loc[days, "top_score"],
+            "excel_bottom": S_x.loc[days, "bottom_score"], "rebuilt_bottom": S_r.loc[days, "bottom_score"],
+            "excel_exit": S_x.loc[days, "exit_rule"], "rebuilt_exit": S_r.loc[days, "exit_rule"],
+            "excel_status": S_x.loc[days, "status"], "rebuilt_status": S_r.loc[days, "status"]})
+        cmp.to_csv(ROOT / "data" / "validation_signals.csv")
+        val.update({
+            "sig_days": len(cmp),
+            "top_match": float((cmp.excel_top == cmp.rebuilt_top).mean() * 100),
+            "bottom_match": float((cmp.excel_bottom == cmp.rebuilt_bottom).mean() * 100),
+            "exit_match": float((cmp.excel_exit == cmp.rebuilt_exit).mean() * 100),
+            "status_match": float((cmp.excel_status == cmp.rebuilt_status).mean() * 100),
+        })
+        meta["validation"] = val
+        print("Validation:", json.dumps({k: round(x, 2) if isinstance(x, float) else x for k, x in val.items()}))
 
     S = signals.compute(hist, cfg)
     last = S[S["breadth"].notna()].index[-1].date()
