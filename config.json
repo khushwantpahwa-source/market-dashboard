@@ -1,5 +1,6 @@
 {
   "index_name": "Nifty Smallcap 100",
+  "site_url": "https://khushwantpahwa-source.github.io/market-dashboard/",
   "universe": {
     "min_avg_traded_value_rs": 20000000,
     "max_avg_traded_value_rs": 10000000000,

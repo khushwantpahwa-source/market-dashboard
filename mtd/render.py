@@ -289,9 +289,28 @@ def page(S: pd.DataFrame, cfg: dict, meta: dict) -> str:
     stale = meta.get("stale")
     stale_html = f'<div class="warn">{html.escape(stale)}</div>' if stale else ""
 
+    site = cfg.get("site_url", "").rstrip("/") + "/"
+    desc = (f"{S.index[-1]:%d %b %Y}: {status.title()} · top score {int(r['top_score'])}/6 · bottom score {int(r['bottom_score'])}/6 · "
+            f"breadth {r['breadth']*100:.0f}%. Breadth, pocket pivots and churn for Indian small caps, refreshed every morning.")
+    img = site + "og-image.jpg"
+    share_tags = (f'<meta name="description" content="{html.escape(desc)}">\n'
+                  f'<meta property="og:type" content="website">\n'
+                  f'<meta property="og:site_name" content="KP’s Market Top &amp; Bottom Dashboard">\n'
+                  f'<meta property="og:title" content="KP’s Market Top &amp; Bottom Dashboard">\n'
+                  f'<meta property="og:description" content="{html.escape(desc)}">\n'
+                  f'<meta property="og:url" content="{html.escape(site)}">\n'
+                  f'<meta property="og:image" content="{html.escape(img)}">\n'
+                  f'<meta property="og:image:secure_url" content="{html.escape(img)}">\n'
+                  f'<meta property="og:image:type" content="image/jpeg">\n'
+                  f'<meta property="og:image:width" content="1200">\n'
+                  f'<meta property="og:image:height" content="630">\n'
+                  f'<meta property="og:image:alt" content="Market Top and Bottom Dashboard: small-cap index with top and bottom zones">\n'
+                  f'<meta name="twitter:card" content="summary_large_image">\n'
+                  f'<meta name="twitter:image" content="{html.escape(img)}">') if site != "/" else ""
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Market Top &amp; Bottom Dashboard</title>
+<title>KP’s Market Top &amp; Bottom Dashboard</title>
+{share_tags}
 <style>
 body{{margin:0;background:{BG};color:{TXT};font-family:{FONT}}}
 .wrap{{max-width:1180px;margin:0 auto;padding:28px 20px 40px}}
@@ -324,7 +343,7 @@ td{{padding:9px 12px;border-bottom:1px solid {LINE}}} .pill{{padding:3px 9px;bor
 a.dl{{color:{WARM}}}
 .legend span{{display:inline-block;padding:2px 9px;border-radius:4px;margin-right:4px;font-size:12px;font-weight:600}}
 </style></head><body><div class="wrap">
-<h1>Market Top &amp; Bottom Dashboard</h1>
+<h1>KP’s Market Top &amp; Bottom Dashboard</h1>
 <div class="meta">{html.escape(cfg['index_name'])} · as of {asof} · close {r['close']:,.0f} ({chg:+.2f}%) · breadth {r['breadth']*100:.0f}% · last washout {wash_txt}</div>
 {stale_html}
 <div class="tiles">{tiles}</div>
