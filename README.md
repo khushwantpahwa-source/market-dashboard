@@ -12,7 +12,8 @@ Every weekday morning GitHub runs this project for you:
    the same rules as `Market_Results_2L_to_10Cr_with_Signals_tightened.xlsx`.
 4. Publishes the dashboard web page and, if set up, emails you a summary.
 
-No Excel needed. History up to 25 Nov 2026 comes from your workbook (`data/history.csv`); every day after that is computed here.
+No Excel needed. Run once with **rebuild_from = 2020-06-01** and the whole history is recomputed from NSE's daily files;
+your workbook's own totals are kept in `data/excel_history.csv` only to compare against.
 
 ## One-time setup (about 15 minutes)
 
