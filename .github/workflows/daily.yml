@@ -11,6 +11,9 @@ on:
       backfill:
         description: "Reload this many trading days of stock data first (0 = only if needed)"
         default: "0"
+      rebuild_from:
+        description: "Recompute ALL history from NSE files from this date (YYYY-MM-DD), leave blank normally"
+        default: ""
 
 permissions:
   contents: write
@@ -24,7 +27,7 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 330
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
@@ -41,7 +44,7 @@ jobs:
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
           DASHBOARD_URL: ${{ vars.DASHBOARD_URL }}
-        run: python -m mtd.run --backfill "${{ github.event.inputs.backfill || 0 }}"
+        run: python -m mtd.run --backfill "${{ github.event.inputs.backfill || 0 }}" --rebuild-from "${{ github.event.inputs.rebuild_from }}"
       - name: Save updated data
         run: |
           git config user.name "dashboard-bot"
