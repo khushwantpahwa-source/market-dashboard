@@ -1,0 +1,159 @@
+"""Daily job: fetch NSE data -> rebuild totals -> compute signals -> publish page (and email).
+
+Usage:
+  python -m mtd.run                 normal daily run
+  python -m mtd.run --no-fetch      rebuild the page from saved data only
+  python -m mtd.run --backfill 220  (re)load ~220 trading days of stock history first
+"""
+import argparse
+import datetime as dt
+import json
+import os
+import smtplib
+import sys
+from email.mime.text import MIMEText
+from pathlib import Path
+
+import pandas as pd
+
+from . import aggregate, nse, render, signals
+
+ROOT = Path(__file__).resolve().parent.parent
+HIST = ROOT / "data" / "history.csv"
+PANEL = ROOT / "data" / "stocks.csv.gz"
+VALID = ROOT / "data" / "validation.csv"
+DOCS = ROOT / "docs"
+KEEP_DAYS = 320          # trading days of stock data kept for EMAs and 50-day averages
+MIN_PANEL_DAYS = 120     # below this, the job backfills first
+
+
+def ist_today() -> dt.date:
+    return (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=5, minutes=30)).date()
+
+
+def weekdays(start: dt.date, end: dt.date):
+    d = start
+    while d <= end:
+        if d.weekday() < 5:
+            yield d
+        d += dt.timedelta(days=1)
+
+
+def load_panel() -> pd.DataFrame:
+    if PANEL.exists():
+        return pd.read_csv(PANEL, parse_dates=["date"])
+    return pd.DataFrame(columns=["date", "symbol", "series", "close", "volume", "value_lakh"])
+
+
+def fetch_days(sess, days, cfg, want_index=True, log=print):
+    """Download bhavcopy (+ index) for each day; skip holidays."""
+    frames, idx = [], {}
+    for d in days:
+        try:
+            b = nse.bhavcopy(sess, d)
+            if want_index:
+                idx[pd.Timestamp(d)] = nse.index_ohlc(sess, d, cfg["index_name"])
+            frames.append(b)
+            log(f"  {d}: {len(b)} rows")
+        except nse.Missing:
+            log(f"  {d}: no file (holiday or not published yet)")
+    return frames, idx
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--no-fetch", action="store_true")
+    ap.add_argument("--backfill", type=int, default=0)
+    a = ap.parse_args(argv)
+    cfg = json.loads((ROOT / "config.json").read_text())
+    hist = pd.read_csv(HIST, parse_dates=["date"]).set_index("date")
+    panel = load_panel()
+    meta = {"updated": (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=5, minutes=30)).strftime("%d %b %Y %H:%M IST")}
+    problems = []
+
+    if not a.no_fetch:
+        sess = nse.session()
+        try:
+            # 1. Make sure enough stock history exists for 21 EMAs and 50-day averages.
+            n_have = panel["date"].nunique() if len(panel) else 0
+            back = a.backfill or (0 if n_have >= MIN_PANEL_DAYS else 220)
+            if back:
+                end = hist.index.max().date()
+                start = end - dt.timedelta(days=int(back * 1.45) + 10)
+                print(f"Backfilling stock data {start} -> {end}")
+                have = set(panel["date"].dt.date) if len(panel) else set()
+                frames, _ = fetch_days(sess, [d for d in weekdays(start, end) if d not in have], cfg, want_index=False)
+                if frames:
+                    panel = pd.concat([panel] + frames, ignore_index=True)
+            # 2. New days since the last row of history.
+            start = hist.index.max().date() + dt.timedelta(days=1)
+            print(f"Fetching {start} -> {ist_today()}")
+            frames, idx = fetch_days(sess, list(weekdays(start, ist_today())), cfg)
+            if frames:
+                panel = pd.concat([panel] + frames, ignore_index=True)
+            panel = panel.drop_duplicates(["date", "symbol", "series"], keep="last")
+            if idx:
+                tot = aggregate.daily_totals(panel, cfg, dates=idx.keys())
+                new = pd.DataFrame(idx).T.join(tot)
+                new["source"] = "computed"
+                new.index.name = "date"
+                hist = pd.concat([hist, new]).sort_index()
+                hist = hist[~hist.index.duplicated(keep="last")]
+            # 3. Compare rebuilt totals with the Excel macro's numbers on overlapping days.
+            if back:
+                ex = hist[hist["source"] == "excel"]
+                ov = [d for d in panel["date"].drop_duplicates() if d in ex.index]
+                ov = sorted(ov)[60:]  # skip warm-up days
+                if ov:
+                    tot = aggregate.daily_totals(panel, cfg, dates=ov)
+                    cmp = ex.loc[tot.index, aggregate.COLS].add_prefix("excel_").join(tot.add_prefix("rebuilt_"))
+                    cmp.to_csv(VALID)
+            # keep the stock file small
+            keep = sorted(panel["date"].unique())[-KEEP_DAYS:]
+            panel = panel[panel["date"].isin(keep)]
+            panel.to_csv(PANEL, index=False, compression="gzip")
+            hist.to_csv(HIST, float_format="%.6f")
+        except Exception as e:  # keep publishing the last good page
+            problems.append(f"Data update failed: {e}")
+            print("ERROR:", e, file=sys.stderr)
+
+    if VALID.exists():
+        v = pd.read_csv(VALID, parse_dates=["date"]).set_index("date")
+        meta["validation"] = {
+            "days": len(v),
+            "breadth_pts": float(((v.rebuilt_n_mom / v.rebuilt_n_stocks) - (v.excel_n_mom / v.excel_n_stocks)).abs().mean() * 100),
+            "n_stocks_pct": float(((v.rebuilt_n_stocks / v.excel_n_stocks) - 1).abs().mean() * 100),
+        }
+
+    S = signals.compute(hist, cfg)
+    last = S[S["breadth"].notna()].index[-1].date()
+    if (ist_today() - last).days > 4:
+        problems.append(f"Latest data is from {last:%d %b %Y}; NSE files could not be fetched since.")
+    meta["stale"] = " ".join(problems)
+
+    DOCS.mkdir(exist_ok=True)
+    (DOCS / "index.html").write_text(render.page(S, cfg, meta), encoding="utf-8")
+    cols = ["close", "breadth", "top_score", "bottom_score", "exit_rule", "buy_confirmed", "ema5_above_10", "status"]
+    S[S["breadth"].notna()][cols].to_csv(ROOT / "data" / "signals.csv", float_format="%.4f")
+    (DOCS / ".nojekyll").write_text("")
+    print("Page written. Latest:", last, S.loc[pd.Timestamp(last), "status"] or "no signal")
+
+    user, pwd, to = (os.environ.get(k) for k in ("GMAIL_USER", "GMAIL_APP_PASSWORD", "MAIL_TO"))
+    sent_file = ROOT / "data" / "last_email.json"
+    sent = json.loads(sent_file.read_text()) if sent_file.exists() else {}
+    today = ist_today().isoformat()
+    new_day = str(last) != sent.get("data_date")
+    warn_once = bool(meta["stale"]) and sent.get("sent_on") != today
+    if user and pwd and to and (new_day or warn_once):
+        subj, body = render.email(S, cfg, meta, os.environ.get("DASHBOARD_URL", ""))
+        msg = MIMEText(body, "html", "utf-8")
+        msg["Subject"], msg["From"], msg["To"] = subj, user, to
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465) as s:
+            s.login(user, pwd)
+            s.sendmail(user, [x.strip() for x in to.split(",")], msg.as_string())
+        sent_file.write_text(json.dumps({"data_date": str(last), "sent_on": today}))
+        print("Email sent to", to)
+
+
+if __name__ == "__main__":
+    main()
