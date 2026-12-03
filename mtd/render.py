@@ -110,9 +110,108 @@ def audit_table(S: pd.DataFrame, days: int = 90) -> str:
 
 
 
-def guide_html(cfg: dict) -> str:
+
+DEFAULT_TOPS = ["2021-08-02", "2022-01-17", "2022-09-13", "2022-12-14", "2024-02-07",
+                "2024-09-23", "2025-07-16", "2025-11-03", "2026-02-11", "2026-09-08"]
+
+
+def _tbl(head, rows, cls="ev"):
+    h = "".join(f"<th>{x}</th>" for x in head)
+    b = "".join("<tr>" + "".join(f"<td>{x}</td>" for x in r) + "</tr>" for r in rows)
+    return f'<div class="scroll"><table class="{cls}"><tr>{h}</tr>{b}</table></div>'
+
+
+def top_reference(S: pd.DataFrame, cfg: dict) -> pd.DataFrame:
+    """Each indicator's value on each past chart top (the close on that day)."""
+    T = cfg["top"]
+    rows = []
+    for t in cfg.get("reference_tops", DEFAULT_TOPS):
+        t = pd.Timestamp(t)
+        if t not in S.index:
+            k = S.index.searchsorted(t)
+            if k >= len(S):
+                continue
+            t = S.index[k]
+        r = S.loc[t]
+        win = S[(S.index >= t - pd.Timedelta(days=21)) & (S.index <= t + pd.Timedelta(days=7))]
+        rows.append(dict(
+            date=t, run=r["run125"], days=r["days_since_washout"], rng=r["range15"], v50=r["vs50"],
+            churn=r["churn_days20"], div=(r["breadth_peak60"] - r["breadth"]) * 100, rpp=r["rpp5"],
+            ema=(r["ema5"] / r["ema10"] - 1), high=r["pct_from_60d_high"], score=r["top_score"],
+            maxscore=win["top_score"].max(), caught=bool((win["top_score"] >= T["zone_score"]).any())))
+    return pd.DataFrame(rows)
+
+
+def _fmt_ref(R, col, f):
+    v = R[col].dropna()
+    if v.empty:
+        return ""
+    return f"At the {len(R)} past tops: median {f(v.median())}, range {f(v.min())} to {f(v.max())}."
+
+
+def tops_reference_html(R: pd.DataFrame) -> str:
+    if R.empty:
+        return ""
+    pct = lambda x: "" if pd.isna(x) else f"{x*100:+.1f}%"
+    mo = lambda x: "none" if pd.isna(x) else f"{x:.0f} d ({x/30.4:.1f} mo)"
+    rows = []
+    for _, r in R.iterrows():
+        rows.append([f"{r['date']:%d %b %Y}", pct(r["run"]), mo(r["days"]), f"{r['rng']*100:.1f}%", pct(r["v50"]),
+                     f"{r['churn']:.0f}", f"{r['div']:.0f} pts", f"{r['rpp']:.2f}", pct(r["ema"]), pct(r["high"]),
+                     f"{r['score']:.0f}", f"{r['maxscore']:.0f}", "✔ caught" if r["caught"] else "✘ missed"])
+    med = R.median(numeric_only=True)
+    rows.append(["<b>Median</b>", pct(med["run"]), mo(med["days"]), f"{med['rng']*100:.1f}%", pct(med["v50"]), f"{med['churn']:.0f}",
+                 f"{med['div']:.0f} pts", f"{med['rpp']:.2f}", pct(med["ema"]), pct(med["high"]), "", "", ""])
+    head = ["Top (close on the day)", "1 Big run (vs 6-mo low)", "2 Since washout", "3 15-day range", "4 vs 50 EMA",
+            "5 Churn days (20)", "6 Breadth below 60d peak", "7 RPP5", "8 5 vs 10 EMA", "9 From 60d high",
+            "Score that day", "Max score ±3 wks", "Zone"]
+    return ('<div class="gsec"><h3>How the 10 past tops looked — reference values</h3>'
+            '<div class="sub" style="margin:0 0 6px">Each indicator on the day of the chart top. "Max score ±3 wks" is the highest top score from 3 weeks before to 1 week after; "Zone" = top zone flagged in that window.</div>'
+            + _tbl(head, rows) + "</div>")
+
+
+def event_logs_html(S: pd.DataFrame, cfg: dict) -> str:
+    T = cfg["top"]
+    # 1. churn days
+    c = S[S["churn_day"].fillna(False).astype(bool)].tail(25).iloc[::-1]
+    churn = _tbl(["Date", "Index close", "Day move", "Volume vs 50d"],
+                 [[f"{d:%d %b %Y}", f"{r['close']:,.0f}", f"{r['ret']*100:+.2f}%", f"{r['vol_vs50']:.2f}×"] for d, r in c.iterrows()])
+    # 2. 5/10 EMA crosses
+    x = S[S["ema_cross"] != 0]
+    idx = list(x.index)
+    rows = []
+    for i in range(len(idx) - 1, max(-1, len(idx) - 21), -1):
+        d = idx[i]; r = S.loc[d]
+        held = (S.index.get_loc(idx[i + 1]) if i + 1 < len(idx) else len(S)) - S.index.get_loc(d)
+        up = r["ema_cross"] > 0
+        rows.append([f"{d:%d %b %Y}", ("<b style='color:#3FA37A'>5 crossed above 10</b>" if up else "<b style='color:#E0694A'>5 crossed below 10</b>"),
+                     f"{r['close']:,.0f}", f"{held} sessions" + (" (so far)" if i == len(idx) - 1 else "")])
+    cross = _tbl(["Date", "Cross", "Index close", "Lasted"], rows)
+    # 3. divergence episodes
+    on = (S["breadth"] < S["breadth_peak60"] - T["divergence_points"]).astype(int)
+    starts = S.index[(on.diff().fillna(on) == 1)]
+    rows = []
+    for st in list(starts)[-20:][::-1]:
+        seg = on[st:]
+        end = seg.index[(seg == 0).argmax() - 1] if (seg == 0).any() else None
+        w = S.loc[st:end] if end is not None else S.loc[st:]
+        gap = ((w["breadth_peak60"] - w["breadth"]) * 100).max()
+        r = S.loc[st]
+        rows.append([f"{st:%d %b %Y}", f"{end:%d %b %Y}" if end is not None else "<b>still on</b>", f"{len(w)}",
+                     f"{r['breadth']*100:.0f}%", f"{r['breadth_peak60']*100:.0f}%", f"{gap:.0f} pts", f"{r['pct_from_60d_high']*100:+.1f}%"])
+    div = _tbl(["Turned on", "Turned off", "Sessions", "Breadth that day", "60d breadth peak", "Widest gap", "Index vs 60d high"], rows)
+    return ('<h2>Event log</h2>'
+            f'<div class="gsec"><h3>Last 25 churn days</h3><div class="sub" style="margin:0 0 6px">Volume above {T["churn_volume_min"]}× its 50-day average while the index moved less than {T["churn_move_max"]*100:g}%. Newest first.</div>{churn}</div>'
+            f'<div class="gsec"><h3>Last 20 crossovers of the 5 and 10 EMA</h3><div class="sub" style="margin:0 0 6px">Index 5-day EMA vs 10-day EMA. Newest first.</div>{cross}</div>'
+            f'<div class="gsec"><h3>Last 20 times breadth divergence turned on</h3><div class="sub" style="margin:0 0 6px">Breadth fell more than {T["divergence_points"]*100:g} points below its 60-session peak (T4). Newest first. A divergence near the index high is the warning; far below the high it is just a correction.</div>{div}</div>')
+
+
+def guide_html(cfg: dict, S: pd.DataFrame = None) -> str:
     """Plain-language reference: every rule on the page, with the numbers taken from config.json."""
     T, B, U = cfg["top"], cfg["bottom"], cfg["universe"]
+    R = top_reference(S, cfg) if S is not None else pd.DataFrame()
+    ref = (lambda col, f: f'<br><span class="ref">{_fmt_ref(R, col, f)}</span>') if not R.empty else (lambda col, f: "")
+    P1 = lambda x: f"{x*100:+.1f}%"
     pc = lambda x: f"{x*100:g}%"
     nw = int(B.get("washout_min_days", 1))
     lo, hi = U["min_avg_traded_value_rs"] / 1e7, U["max_avg_traded_value_rs"] / 1e7
@@ -129,21 +228,21 @@ def guide_html(cfg: dict) -> str:
     ])
     top = sec(f"Top score — 6 factors, zone at {T['zone_score']}+ (solid-border boxes)", [
         ("Gate · 9 Close to the high", f"Index close within {pc(T['near_high_pct'])} of its highest close in the last 60 sessions. "
-                                        "If this is not true the top score is 0, whatever the other boxes show."),
-        ("T1 · 1 Big run up", f"Index close more than {pc(T['big_run_min'])} above the lowest low of the previous 125 sessions (about 6 months)."),
-        ("T2 · 3 Price sluggish", f"Highest close ÷ lowest close over the last 15 sessions is less than {pc(T['stall_range_max'])} apart. Price has stalled."),
+                                        "If this is not true the top score is 0, whatever the other boxes show." + ref("high", P1)),
+        ("T1 · 1 Big run up", f"Index close more than {pc(T['big_run_min'])} above the lowest low of the previous 125 sessions (about 6 months)." + ref("run", P1)),
+        ("T2 · 3 Price sluggish", f"Highest close ÷ lowest close over the last 15 sessions is less than {pc(T['stall_range_max'])} apart. Price has stalled." + ref("rng", lambda x: f"{x*100:.1f}%")),
         ("T3 · 5 Churn days", f"{T['churn_days_min']}+ churn days in the last 20 sessions. A churn day = total shares traded across the universe is more than "
                               f"{T['churn_volume_min']}× its 50-day average, while the index closes less than {pc(T['churn_move_max'])} up or down. "
-                              "Heavy volume that does not move price — distribution."),
+                              "Heavy volume that does not move price — distribution." + ref("churn", lambda x: f"{x:.0f} days")),
         ("T4 · 6 Breadth divergence", f"Breadth is more than {T['divergence_points']*100:g} points below its highest level of the last 60 sessions. "
-                                      "The index is near its high but fewer stocks are taking part."),
-        ("T5 · 7 Sellers wake up", f"Reverse pocket pivots over the last 5 sessions, per stock, above {T['sellers_rpp_min']}. Big volume on down days."),
+                                      "The index is near its high but fewer stocks are taking part." + ref("div", lambda x: f"{x:.0f} pts")),
+        ("T5 · 7 Sellers wake up", f"Reverse pocket pivots over the last 5 sessions, per stock, above {T['sellers_rpp_min']}. Big volume on down days." + ref("rpp", lambda x: f"{x:.2f}")),
         ("T6 · 2 Late in the cycle", f"More than {T['late_cycle_days']} calendar days since the last washout (or no washout on record). "
-                                     "Rallies this old are more fragile."),
+                                     "Rallies this old are more fragile." + ref("days", lambda x: f"{x:.0f} days ({x/30.4:.1f} months)")),
     ])
     caution = sec("Caution boxes — context only, never scored (dashed border)", [
-        ("4 Far above 50 EMA", f"Index more than {pc(cfg['caution']['far_above_50ema'])} above its 50 EMA = stretched; a 1–2 week pullback is common."),
-        ("8 5 vs 10 EMA", "5-day EMA below the 10-day EMA = short-term momentum has turned down. Use alongside the score, not on its own."),
+        ("4 Far above 50 EMA", f"Index more than {pc(cfg['caution']['far_above_50ema'])} above its 50 EMA = stretched; a 1–2 week pullback is common." + ref("v50", P1)),
+        ("8 5 vs 10 EMA", "5-day EMA below the 10-day EMA = short-term momentum has turned down. Use alongside the score, not on its own." + ref("ema", lambda x: f"{x*100:+.2f}%")),
         ("10 My last 3 trades", "Your own check: if your last three trades failed, the market may be turning before the numbers show it."),
     ])
     bottom = sec(f"Bottom score — 6 factors, zone at {B['zone_score']}+ (chips under Bottom signs; green = on)", [
@@ -155,7 +254,7 @@ def guide_html(cfg: dict) -> str:
         ("B6 Sellers fading", f"Today's 5-day reverse pocket pivots per stock are less than {pc(B['sellers_fading_ratio'])} of their peak in the last 10 sessions. Selling is drying up."),
     ])
     terms = sec("Terms", [
-        ("Universe", f"All NSE EQ-series stocks whose average daily traded value over the last 50 sessions is between ₹{lo:g} Cr and ₹{hi:,.0f} Cr, "
+        ("Universe", f"All NSE stocks in the EQ and BE series (ETFs, index funds and names in data/exclude_symbols.txt left out) whose average daily traded value over the last 50 sessions is between ₹{lo:g} Cr and ₹{hi:,.0f} Cr, "
                      "with some trading on every one of those 50 days. Traded value = volume × average of open and close. Same rule as the Excel macro."),
         ("Index", f"{cfg['index_name']} (NSE closing values)."),
         ("Breadth", "% of universe stocks whose close is above their own 21-day EMA."),
@@ -179,7 +278,7 @@ def guide_html(cfg: dict) -> str:
         ("Refresh", "Tuesday to Saturday mornings at about 6:15 and 8:45 IST, with the previous session's data. If NSE has not published yet, the next run picks it up."),
         ("Check against Excel", "The footer compares the dashboard with the macro's own numbers wherever both exist."),
     ])
-    return f'<details class="guide" open><summary>How to read this dashboard — definitions</summary>{status}{top}{caution}{bottom}{terms}{colours}{data}</details>'
+    return f'<details class="guide" open><summary>How to read this dashboard — definitions</summary>{status}{top}{tops_reference_html(R)}{caution}{bottom}{terms}{colours}{data}</details>'
 
 
 def bottom_signs(r: pd.Series):
@@ -328,6 +427,7 @@ h1{{font-size:28px;margin:0 0 4px;letter-spacing:-.3px}} h2{{font-size:17px;marg
 .gsec h3{{font-size:14.5px;margin:18px 0 6px;color:{WARM}}} .gt{{width:100%;border-collapse:collapse;font-size:13.5px;line-height:1.45}}
 .gt td{{padding:6px 8px;border-top:1px solid {LINE};vertical-align:top}} .gt td:first-child{{width:28%;color:{TXT};font-weight:600}} .gt td:last-child{{color:#C9D1DE}}
 @media(max-width:640px){{.gt td{{display:block;width:auto!important;border:0;padding:3px 0}} .gt tr{{display:block;border-top:1px solid {LINE};padding:6px 0}}}}
+.scroll{{overflow-x:auto}} .ev{{font-size:12.5px;border-collapse:collapse;width:100%}} .ev td{{padding:5px 8px;border-top:1px solid {LINE};color:#C9D1DE}} .ev th{{background:{LINE};color:{TXT};text-align:left;padding:6px 8px;font-weight:600;white-space:nowrap}} .ev td{{white-space:nowrap;width:auto!important}} .ref{{color:{WARM};font-size:12.5px}}
 .leg{{border-top:1px solid {LINE};padding-top:6px;margin-top:auto}} .leg:empty{{display:none}}
 .cv{{font-size:17px;font-weight:700;border-radius:6px;padding:7px;text-align:center}}
 .bots{{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}}
@@ -359,7 +459,8 @@ a.dl{{color:{WARM}}}
 <div class="chart"><div class="lab">Bottom score (0–6)</div>{ch_bot}</div>
 <h2>Recent signal changes</h2>
 <table>{log}</table>
-{guide_html(cfg)}
+{event_logs_html(S, cfg)}
+{guide_html(cfg, S)}
 <h2>Last {min(90, int(S['breadth'].notna().sum()))} sessions: key values for checking</h2>
 <div class="sub" style="margin-bottom:8px">For a periodic check against the Excel macro. "Source" shows whether a day came from your workbook (excel) or was computed here.
 <a class="dl" href="recent_90_days.csv" download>Download as CSV</a> (opens in Excel).</div>

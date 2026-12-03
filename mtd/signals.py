@@ -60,6 +60,7 @@ def compute(h: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     d["pct_from_60d_high"] = c / _w(c, 60, "max") - 1
     d["range15"] = _w(c, 15, "max") / _w(c, 15, "min") - 1
     d["churn_days20"] = _w(churn, 20, "sum")
+    d["churn_day"] = churn == 1
     d["breadth_peak60"] = _w(br, 60, "max")
     days_since = (pd.to_datetime(d.index) - wash_date).dt.days
     d["days_since_washout"] = days_since

@@ -33,9 +33,20 @@ def _ema_sma_seed(x: pd.Series, n: int = 21) -> pd.Series:
     return pd.Series(out, index=x.index)
 
 
+
+def excluded_symbols(cfg: dict) -> set:
+    """Symbols never counted: data/exclude_symbols.txt (one per line, # = comment)."""
+    from pathlib import Path
+    f = Path(__file__).resolve().parent.parent / cfg.get("exclude_file", "data/exclude_symbols.txt")
+    if not f.exists():
+        return set()
+    return {ln.split("#")[0].strip().upper() for ln in f.read_text().splitlines()} - {""}
+
+
 def features(panel: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     u = cfg["universe"]
-    p = panel[panel["series"].isin(u["series"])].sort_values(["symbol", "date"]).copy()
+    p = panel[panel["series"].isin(u["series"]) & ~panel["symbol"].isin(excluded_symbols(cfg))]
+    p = p.sort_values(["symbol", "date"]).copy()
     if "open" not in p.columns:
         raise RuntimeError("stock data has no open prices; run the workflow once with backfill 220")
     g = p.groupby("symbol", sort=False)

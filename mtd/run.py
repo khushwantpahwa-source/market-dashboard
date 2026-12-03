@@ -243,12 +243,14 @@ def main(argv=None):
     if user and pwd and to and (new_day or warn_once):
         subj, body = render.email(S, cfg, meta, os.environ.get("DASHBOARD_URL", ""))
         msg = MIMEText(body, "html", "utf-8")
-        msg["Subject"], msg["From"], msg["To"] = subj, user, to
+        # Recipients are sent as Bcc: each person sees only the sender, never the others' addresses.
+        rcpts = [x.strip() for x in to.replace(";", ",").split(",") if x.strip()]
+        msg["Subject"], msg["From"], msg["To"] = subj, f"KP's Market Dashboard <{user}>", user
         with smtplib.SMTP_SSL("smtp.gmail.com", 465) as s:
-            s.login(user, pwd)
-            s.sendmail(user, [x.strip() for x in to.split(",")], msg.as_string())
+            s.login(user, pwd.replace(" ", ""))
+            s.sendmail(user, rcpts, msg.as_string())
         sent_file.write_text(json.dumps({"data_date": str(last), "sent_on": today}))
-        print("Email sent to", to)
+        print("Email sent to", len(rcpts), "recipient(s)")
 
 
 if __name__ == "__main__":
