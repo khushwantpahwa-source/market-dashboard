@@ -6,6 +6,8 @@ on:
     - cron: "45 0 * * 2-6"
     # retry 08:45 IST in case NSE was slow
     - cron: "15 3 * * 2-6"
+    # 20:15 IST Mon-Fri (14:45 UTC): same-day data
+    - cron: "45 14 * * 1-5"
   workflow_dispatch:
     inputs:
       backfill:
