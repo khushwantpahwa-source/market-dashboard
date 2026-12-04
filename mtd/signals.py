@@ -74,6 +74,7 @@ def compute(h: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     t["T6_late_cycle"] = wash_date.isna() | (days_since > T["late_cycle_days"])
     near = d["pct_from_60d_high"] > -T["near_high_pct"]
     d["near_high"] = near
+    d["top_raw"] = t.astype(int).sum(axis=1).where(has)   # factors on, ignoring the near-high gate
     d["top_score"] = t.astype(int).sum(axis=1).where(near, 0).where(has)
 
     b = pd.DataFrame(index=d.index)

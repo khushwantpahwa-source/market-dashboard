@@ -229,7 +229,7 @@ def guide_html(cfg: dict, S: pd.DataFrame = None) -> str:
     ])
     top = sec(f"Top score — 6 factors, zone at {T['zone_score']}+ (solid-border boxes)", [
         ("Gate · 9 Close to the high", f"Index close within {pc(T['near_high_pct'])} of its highest close in the last 60 sessions. "
-                                        "If this is not true the top score is 0, whatever the other boxes show." + ref("high", P1)),
+                                        "If this is not true, the Top score box still shows how many of the 6 factors are on, marked \"not near the high — not counted yet\", and no TOP ZONE can trigger." + ref("high", P1)),
         ("T1 · 1 Big run up", f"Index close more than {pc(T['big_run_min'])} above the lowest low of the previous 125 sessions (about 6 months)." + ref("run", P1)),
         ("T2 · 3 Price sluggish", f"Highest close ÷ lowest close over the last 15 sessions is less than {pc(T['stall_range_max'])} apart. Price has stalled." + ref("rng", lambda x: f"{x*100:.1f}%")),
         ("T3 · 5 Churn days", f"{T['churn_days_min']}+ churn days in the last 20 sessions. A churn day = total shares traded across the universe is more than "
@@ -374,7 +374,7 @@ def page(S: pd.DataFrame, cfg: dict, meta: dict) -> str:
     status = r["status"] or "NO SIGNAL"
     chg = (r["close"] / prev["close"] - 1) * 100
     tz, bz = cfg["top"]["zone_score"], cfg["bottom"]["zone_score"]
-    top_col = HOT if r["top_score"] >= tz else (WARM if r["top_score"] == tz - 1 else CALM)
+    top_col = HOT if r["top_score"] >= tz else (WARM if r["top_score"] == tz - 1 else CALM)  # gate open
     bot_col = GOOD if r["bottom_score"] >= bz else (WARM if r["bottom_score"] == bz - 1 else CALM)
     last_cross = S.index[S["ema_cross"] != 0]
     cross_txt = f"since {last_cross[-1]:%d %b}" if len(last_cross) else ""
@@ -388,7 +388,8 @@ def page(S: pd.DataFrame, cfg: dict, meta: dict) -> str:
 
     tiles = "".join([
         tile("Status", status, _status_colour(r["status"])),
-        tile("Top score", f"{int(r['top_score'])} / 6", top_col, "counts only near the high" if not r["near_high"] else f"zone at {tz}+"),
+        tile("Top score", f"{int(r['top_raw'])} / 6", top_col if r["near_high"] else (CALM if r["top_raw"] < tz - 1 else WARM),
+             f"zone at {tz}+" if r["near_high"] else f"not near the high ({abs(r['pct_from_60d_high'])*100:.1f}% below) — not counted yet"),
         tile("Bottom score", f"{int(r['bottom_score'])} / 6", bot_col, f"zone at {bz}+"),
         tile("Exit rule", "ON" if r["exit_rule"] else "off", HOT if r["exit_rule"] else CALM, "breadth <30% and sellers > buyers"),
         tile("5 vs 10 EMA", "Above" if r["ema5_above_10"] else "Below", CALM if r["ema5_above_10"] else HOT, cross_txt),
@@ -431,7 +432,7 @@ def page(S: pd.DataFrame, cfg: dict, meta: dict) -> str:
     stale_html = f'<div class="warn">{html.escape(stale)}</div>' if stale else ""
 
     site = cfg.get("site_url", "").rstrip("/") + "/"
-    desc = (f"{S.index[-1]:%d %b %Y}: {status.title()} · top score {int(r['top_score'])}/6 · bottom score {int(r['bottom_score'])}/6 · "
+    desc = (f"{S.index[-1]:%d %b %Y}: {status.title()} · top score {int(r['top_raw'])}/6{'' if r['near_high'] else ' (not near high)'} · bottom score {int(r['bottom_score'])}/6 · "
             f"breadth {r['breadth']*100:.0f}%. Breadth, pocket pivots and churn for Indian small caps, refreshed every morning.")
     img = site + "og-image.jpg"
     share_tags = (f'<meta name="description" content="{html.escape(desc)}">\n'
@@ -525,7 +526,7 @@ def email(S: pd.DataFrame, cfg: dict, meta: dict, url: str = "") -> tuple:
     S = S[S["breadth"].notna()]
     r = S.iloc[-1]
     status = r["status"] or "No signal"
-    subject = f"Market dashboard {S.index[-1]:%d %b}: {status} · top {int(r['top_score'])}/6 · bottom {int(r['bottom_score'])}/6"
+    subject = f"Market dashboard {S.index[-1]:%d %b}: {status} · top {int(r['top_raw'])}/6{'' if r['near_high'] else ' (not near high)'} · bottom {int(r['bottom_score'])}/6"
     td = f'style="padding:8px 10px;border-bottom:1px solid {LINE};font-family:{FONT};font-size:14px;color:{TXT}"'
     rows = "".join(
         f'<tr><td {td}>{no}. {html.escape(name)}</td>'
