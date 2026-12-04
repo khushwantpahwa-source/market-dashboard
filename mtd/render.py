@@ -5,16 +5,17 @@ import datetime as dt
 
 import pandas as pd
 
-BG, CARD, LINE, TXT, MUTED = "#0E1525", "#18223A", "#2E3B57", "#E9EDF4", "#9AA5B8"
-CALM, WARM, HOT, GOOD = "#34435F", "#EFAF5F", "#D4532F", "#3FA37A"
-TXT_ON = {CALM: "#E9EDF4", WARM: "#14213D", HOT: "#FFFFFF", GOOD: "#FFFFFF", "#26324B": "#B3BDCE"}
+BG, CARD, LINE, TXT, MUTED = "#FFFFFF", "#F5F7FA", "#DDE3EB", "#14213D", "#5B6478"
+BODY, ACCENT, NEUTRAL = "#3A4458", "#B8641E", "#EDF0F4"
+CALM, WARM, HOT, GOOD = "#DCE4EE", "#F2B04F", "#D9532F", "#2E9B6C"
+TXT_ON = {CALM: "#34435F", WARM: "#14213D", HOT: "#FFFFFF", GOOD: "#FFFFFF", NEUTRAL: "#7A8296"}
 FONT = "Inter,Segoe UI,Roboto,Helvetica,Arial,sans-serif"
 
 
 def _band(v, lo, hi, reverse=False):
     """Calm / warm / hot for a value with two cut-offs (reverse: smaller is hotter)."""
     if v is None or (isinstance(v, float) and math.isnan(v)):
-        return "#26324B"
+        return NEUTRAL
     if reverse:
         return HOT if v < lo else WARM if v <= hi else CALM
     return HOT if v >= hi else WARM if v >= lo else CALM
@@ -38,7 +39,7 @@ def signs(r: pd.Series, cfg: dict):
         (7, "Sellers wake up", f"{r['rpp5']:.2f}", _band(r["rpp5"], 0.30, 0.45), "score", "reverse pivots / stock, 5 days"),
         (8, "5 vs 10 EMA", ema_txt, ema_col, "caution", f"gap {gap:+.2f}%"),
         (9, "Close to the high", f"{below_high:.1f}% below", _band(below_high, 2, 5, reverse=True), "gate", "60-session high · must be true"),
-        (10, "My last 3 trades", "your call", "#26324B", "caution", "check your own book"),
+        (10, "My last 3 trades", "your call", NEUTRAL, "caution", "check your own book"),
     ]
 
 
@@ -292,11 +293,45 @@ def bottom_signs(r: pd.Series):
     ]
 
 
+
+def _zone_labels(idx, zones, gap=5):
+    """Date tags for each top/bottom zone episode (episodes less than `gap` sessions apart are joined)."""
+    n = len(idx); eps = []
+    for i, z in enumerate(zones):
+        if not z:
+            continue
+        if eps and eps[-1][0] == z and i - eps[-1][2] <= gap:
+            eps[-1][2] = i
+        else:
+            eps.append([z, i, i])
+    out, flow, last_right = [], [], {0: -99, 1: -99}
+    for z, a, b in eps:
+        left = 100 * a / max(n - 1, 1)
+        txt = f"{idx[a]:%d %b}" + (f"–{idx[b]:%d %b}" if b > a else "")
+        r = 0 if left > last_right[0] + 1 else 1      # second row if it would overlap
+        last_right[r] = left + len(txt) * 0.62
+        col = TXT_ON.get(z, "#fff")
+        pos = f"left:{left:.2f}%" if left < 80 else f"right:{100-left-0.5:.2f}%"
+        out.append(f'<span class="zt" style="{pos};top:{r*20}px;background:{z};color:{col}">{txt}</span>')
+        flow.append(f'<span class="zt2" style="background:{z};color:{col}">{txt}</span>')
+    return "".join(out) + f'</div><div class="zlist">{"".join(flow)}'
+
+
+
+def _month_labels(idx):
+    n = len(idx); out = []
+    for i in range(1, n):
+        if idx[i].month != idx[i - 1].month and i < n - 8:
+            lab = f"{idx[i]:%b}" + (f" {idx[i]:%y}" if idx[i].month == 1 else "")
+            out.append(f'<span class="{"alt" if len(out) % 2 else ""}" style="left:{100*i/max(n-1,1):.2f}%">{lab}</span>')
+    return "".join(out)
+
+
 def _status_colour(s):
     return {"TOP ZONE": HOT, "EXIT RULE ON": HOT, "BOTTOM ZONE": GOOD, "BUY CONFIRMED": GOOD}.get(s, CALM)
 
 
-def _spark(x, y, w, h, colour, y_lines=(), fill_zones=None, ymin=None, ymax=None, step=False):
+def _spark(x, y, w, h, colour, y_lines=(), fill_zones=None, ymin=None, ymax=None, step=False, tips=None, months=False):
     """Simple inline SVG line chart."""
     y = [float(v) if v is not None and not (isinstance(v, float) and math.isnan(v)) else None for v in y]
     vals = [v for v in y if v is not None]
@@ -311,7 +346,12 @@ def _spark(x, y, w, h, colour, y_lines=(), fill_zones=None, ymin=None, ymax=None
     if fill_zones is not None:
         for i, z in enumerate(fill_zones):
             if z:
-                parts.append(f'<rect x="{X(i)-(w-8)/n/2:.1f}" y="0" width="{(w-8)/n+0.6:.1f}" height="{h}" fill="{z}" opacity="0.28"/>')
+                tip = f"<title>{html.escape(tips[i])}</title>" if tips else ""
+                parts.append(f'<rect x="{X(i)-(w-8)/n/2:.1f}" y="0" width="{(w-8)/n+0.6:.1f}" height="{h}" fill="{z}" opacity="0.28">{tip}</rect>')
+    if months:
+        for i in range(1, n):
+            if x[i].month != x[i - 1].month:
+                parts.append(f'<line x1="{X(i):.1f}" x2="{X(i):.1f}" y1="0" y2="{h}" stroke="{LINE}" stroke-width="1"/>')
     for v, c in y_lines:
         parts.append(f'<line x1="4" x2="{w-4}" y1="{Y(v):.1f}" y2="{Y(v):.1f}" stroke="{c}" stroke-dasharray="4 4" stroke-width="1"/>')
     pts, path = [], ""
@@ -367,7 +407,9 @@ def page(S: pd.DataFrame, cfg: dict, meta: dict) -> str:
     N = cfg.get("history_days_on_charts", 250)
     C = S.iloc[-N:]
     zones = [HOT if t >= tz and nh else (GOOD if b >= bz else None) for t, b, nh in zip(C["top_score"], C["bottom_score"], C["near_high"])]
-    ch_index = _spark(C.index, C["close"], 1000, 190, TXT, fill_zones=zones)
+    tips = [f"{d:%d %b %Y} · close {c:,.0f} · top {t:.0f}/6 · bottom {b:.0f}/6" for d, c, t, b in zip(C.index, C["close"], C["top_score"], C["bottom_score"])]
+    ch_index = _spark(C.index, C["close"], 1000, 190, TXT, fill_zones=zones, tips=tips, months=True)
+    zone_tags, month_tags = _zone_labels(C.index, zones), _month_labels(C.index)
     ch_breadth = _spark(C.index, C["breadth"] * 100, 1000, 120, WARM, y_lines=[(15, GOOD), (30, HOT)], ymin=0, ymax=100)
     ch_top = _spark(C.index, C["top_score"], 1000, 80, HOT, y_lines=[(tz, HOT)], ymin=0, ymax=6, step=True)
     ch_bot = _spark(C.index, C["bottom_score"], 1000, 80, GOOD, y_lines=[(bz, GOOD)], ymin=0, ymax=6, step=True)
@@ -409,6 +451,10 @@ def page(S: pd.DataFrame, cfg: dict, meta: dict) -> str:
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>KP’s Market Top &amp; Bottom Dashboard</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
+<meta name="theme-color" content="#FFFFFF">
 {share_tags}
 <style>
 body{{margin:0;background:{BG};color:{TXT};font-family:{FONT}}}
@@ -416,44 +462,48 @@ body{{margin:0;background:{BG};color:{TXT};font-family:{FONT}}}
 h1{{font-size:28px;margin:0 0 4px;letter-spacing:-.3px}} h2{{font-size:17px;margin:28px 0 10px;color:{TXT}}}
 .meta{{color:{MUTED};font-size:14px}} .warn{{background:{HOT};color:#fff;padding:10px 14px;border-radius:8px;margin:14px 0;font-size:14px}}
 .tiles{{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-top:18px}}
-.tile{{background:{CARD};border-radius:12px;padding:14px}} .lab{{font-size:12px;color:{MUTED};text-transform:uppercase;letter-spacing:.7px;font-weight:600}}
+.tile{{background:{CARD};border-radius:12px;border:1px solid {LINE};padding:14px}} .lab{{font-size:12px;color:{MUTED};text-transform:uppercase;letter-spacing:.7px;font-weight:600}}
 .val{{font-size:22px;font-weight:700;border-radius:8px;padding:8px 10px;margin:8px 0 6px;text-align:center}}
 .sub{{font-size:12.5px;color:{MUTED};line-height:1.35}}
 .cards{{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}}
-.card{{background:{CARD};border-radius:12px;padding:13px;display:flex;flex-direction:column;gap:8px}}
+.card{{background:{CARD};border-radius:12px;border:1px solid {LINE};padding:13px;display:flex;flex-direction:column;gap:8px}}
 .ct{{font-weight:600;font-size:15px;display:flex;align-items:center;gap:8px}}
 .no{{display:inline-flex;width:24px;height:24px;border-radius:12px;background:{TXT};color:{BG};font-size:12px;align-items:center;justify-content:center;flex-shrink:0}}
-.guide{{background:{CARD};border-radius:12px;padding:14px 18px;margin-top:28px}} .guide summary{{font-size:17px;font-weight:700;cursor:pointer}}
-.gsec h3{{font-size:14.5px;margin:18px 0 6px;color:{WARM}}} .gt{{width:100%;border-collapse:collapse;font-size:13.5px;line-height:1.45}}
-.gt td{{padding:6px 8px;border-top:1px solid {LINE};vertical-align:top}} .gt td:first-child{{width:28%;color:{TXT};font-weight:600}} .gt td:last-child{{color:#C9D1DE}}
+.guide{{background:{CARD};border-radius:12px;border:1px solid {LINE};padding:14px 18px;margin-top:28px}} .guide summary{{font-size:17px;font-weight:700;cursor:pointer}}
+.gsec h3{{font-size:14.5px;margin:18px 0 6px;color:{ACCENT}}} .gt{{width:100%;border-collapse:collapse;font-size:13.5px;line-height:1.45}}
+.gt td{{padding:6px 8px;border-top:1px solid {LINE};vertical-align:top}} .gt td:first-child{{width:28%;color:{TXT};font-weight:600}} .gt td:last-child{{color:{BODY}}}
 @media(max-width:640px){{.gt td{{display:block;width:auto!important;border:0;padding:3px 0}} .gt tr{{display:block;border-top:1px solid {LINE};padding:6px 0}}}}
-.scroll{{overflow-x:auto}} .ev{{font-size:12.5px;border-collapse:collapse;width:100%}} .ev td{{padding:5px 8px;border-top:1px solid {LINE};color:#C9D1DE}} .ev th{{background:{LINE};color:{TXT};text-align:left;padding:6px 8px;font-weight:600;white-space:nowrap}} .ev td{{white-space:nowrap;width:auto!important}} .ref{{color:{WARM};font-size:12.5px}}
+.scroll{{overflow-x:auto}} .ev{{font-size:12.5px;border-collapse:collapse;width:100%}} .ev td{{padding:5px 8px;border-top:1px solid {LINE};color:{BODY}}} .ev th{{background:{LINE};color:{TXT};text-align:left;padding:6px 8px;font-weight:600;white-space:nowrap}} .ev td{{white-space:nowrap;width:auto!important}} .ref{{color:{ACCENT};font-size:12.5px}}
 .leg{{border-top:1px solid {LINE};padding-top:6px;margin-top:auto}} .leg:empty{{display:none}}
 .cv{{font-size:17px;font-weight:700;border-radius:6px;padding:7px;text-align:center}}
 .bots{{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}}
 .bchip{{border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:3px;font-size:14px}} .bchip span{{font-size:12px;opacity:.85}}
-.chart{{background:{CARD};border-radius:12px;padding:12px 14px;margin-bottom:12px}} .chart .lab{{margin-bottom:6px}}
+.ztags{{position:relative;height:42px}} .zt{{position:absolute;font-size:11px;font-weight:600;padding:1px 6px;border-radius:5px;white-space:nowrap}}
+.zlist{{display:none}} .zt2{{display:inline-block;font-size:11px;font-weight:600;padding:1px 6px;border-radius:5px;margin:0 4px 4px 0}}
+@media(max-width:640px){{.ztags{{display:none}} .zlist{{display:block;margin-bottom:6px}} .mtags .alt{{display:none}}}}
+.mtags{{position:relative;height:16px;font-size:11px;color:{MUTED}}} .mtags span{{position:absolute;transform:translateX(-50%)}}
+.chart{{background:{CARD};border-radius:12px;border:1px solid {LINE};padding:12px 14px;margin-bottom:12px}} .chart .lab{{margin-bottom:6px}}
 .axis{{display:flex;justify-content:space-between;font-size:12px;color:{MUTED};margin-top:4px}}
-table{{width:100%;border-collapse:collapse;background:{CARD};border-radius:12px;overflow:hidden;font-size:14px}}
+table{{width:100%;border-collapse:collapse;background:{CARD};border-radius:12px;overflow:hidden;font-size:14px;border:1px solid {LINE}}}
 td{{padding:9px 12px;border-bottom:1px solid {LINE}}} .pill{{padding:3px 9px;border-radius:5px;font-weight:600;font-size:12.5px}}
 .foot{{color:{MUTED};font-size:12.5px;margin-top:26px;line-height:1.5}}
 .audit{{overflow:auto;max-height:620px;border-radius:12px}} .audit table{{font-size:12.5px;white-space:nowrap}}
 .audit th{{position:sticky;top:0;background:{LINE};text-align:right;padding:8px 10px;font-weight:600}} .audit td{{text-align:right;padding:6px 10px}}
 .audit th:first-child,.audit td:first-child{{text-align:left;position:sticky;left:0;background:{CARD}}} .audit th:first-child{{background:{LINE};z-index:2}}
-a.dl{{color:{WARM}}}
+a.dl{{color:{ACCENT}}}
 .legend span{{display:inline-block;padding:2px 9px;border-radius:4px;margin-right:4px;font-size:12px;font-weight:600}}
 </style></head><body><div class="wrap">
 <h1>KP’s Market Top &amp; Bottom Dashboard</h1>
 <div class="meta">{html.escape(cfg['index_name'])} · as of {asof} · close {r['close']:,.0f} ({chg:+.2f}%) · breadth {r['breadth']*100:.0f}% · last washout {wash_txt}</div>
 {stale_html}
 <div class="tiles">{tiles}</div>
-<h2>Top signs <span class="legend" style="margin-left:10px"><span style="background:{CALM}">Calm</span><span style="background:{WARM};color:#14213D">Warming</span><span style="background:{HOT}">Near the top</span></span></h2>
+<h2>Top signs <span class="legend" style="margin-left:10px"><span style="background:{CALM}">Calm</span><span style="background:{WARM};color:#14213D">Warming</span><span style="background:{HOT};color:#fff">Near the top</span></span></h2>
 <div class="cards">{''.join(cards)}</div>
 <div class="sub" style="margin-top:8px">Solid border = counts in the top score (1, 2, 3, 5, 6, 7) · no border = must be true (9) · dashed = caution / context, not counted.</div>
 <h2>Bottom signs <span class="sub">(green = on)</span></h2>
 <div class="bots">{bots}</div>
 <h2>Last {len(C)} sessions</h2>
-<div class="chart"><div class="lab">Index · red = top zone, green = bottom zone</div>{ch_index}<div class="axis"><span>{d0}</span><span>{d1}</span></div></div>
+<div class="chart"><div class="lab">Index · red = top zone, green = bottom zone · dates show when each zone began and ended (hover for any day)</div><div class="ztags">{zone_tags}</div>{ch_index}<div class="mtags">{month_tags}</div></div>
 <div class="chart"><div class="lab">Breadth: % of stocks above 21 EMA · lines at 15% (washout) and 30% (exit)</div>{ch_breadth}</div>
 <div class="chart"><div class="lab">Top score (0–6)</div>{ch_top}</div>
 <div class="chart"><div class="lab">Bottom score (0–6)</div>{ch_bot}</div>
