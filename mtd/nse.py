@@ -44,7 +44,10 @@ def _get(s: requests.Session, url: str, tries: int = 4) -> str:
             if r.status_code == 404:
                 raise Missing(url)
             if r.status_code == 200 and len(r.content) > 200:
-                return r.content.decode("utf-8", errors="replace")
+                txt = r.content.decode("utf-8", errors="replace")
+                if txt.lstrip()[:1] == "<" or "<html" in txt[:500].lower():
+                    raise Missing(url)   # NSE sometimes answers a missing date with a web page, not a 404
+                return txt
             last = f"HTTP {r.status_code}"
         except requests.RequestException as e:
             last = str(e)
@@ -52,9 +55,20 @@ def _get(s: requests.Session, url: str, tries: int = 4) -> str:
     raise RuntimeError(f"Could not download {url}: {last}")
 
 
+
+def _csv(txt: str, url: str, must_have: str) -> pd.DataFrame:
+    """Parse an NSE CSV; anything that is not the expected file counts as 'not published'."""
+    try:
+        df = pd.read_csv(io.StringIO(txt), skipinitialspace=True)
+    except Exception:
+        raise Missing(url)
+    if must_have.lower() not in [str(c).strip().lower() for c in df.columns]:
+        raise Missing(url)
+    return df
+
 def bhavcopy(s: requests.Session, d: dt.date) -> pd.DataFrame:
     txt = _get(s, BHAV_URL.format(d=d))
-    df = pd.read_csv(io.StringIO(txt), skipinitialspace=True)
+    df = _csv(txt, BHAV_URL.format(d=d), "SYMBOL")
     df.columns = [c.strip().upper() for c in df.columns]
     for c in ("SYMBOL", "SERIES"):
         df[c] = df[c].astype(str).str.strip()
@@ -72,7 +86,7 @@ def bhavcopy(s: requests.Session, d: dt.date) -> pd.DataFrame:
 
 def index_ohlc(s: requests.Session, d: dt.date, name: str) -> dict:
     txt = _get(s, INDEX_URL.format(d=d))
-    df = pd.read_csv(io.StringIO(txt), skipinitialspace=True)
+    df = _csv(txt, INDEX_URL.format(d=d), "Index Name")
     df.columns = [c.strip() for c in df.columns]
     row = df[df["Index Name"].astype(str).str.strip().str.lower() == name.lower()]
     if row.empty:
