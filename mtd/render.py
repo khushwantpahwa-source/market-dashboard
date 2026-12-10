@@ -527,8 +527,10 @@ def candle_chart(S: pd.DataFrame, n: int = 130) -> str:
     yt = "".join(f'<span style="top:{Y(v) - 7:.0f}px">{v:,.0f}</span>' for v in ticks)
     g = [f'<line x1="0" x2="{W}" y1="{Y(v):.1f}" y2="{Y(v):.1f}" stroke="{LINE}" stroke-dasharray="2,4"/>' for v in ticks] + g
     n_churn = int(d["churn_day"].astype(bool).sum()) if "churn_day" in d else 0
-    return (f'<div class="chart"><div class="lab">Smallcap 100 · daily candles, last {m} sessions · 😠 = churn day ({n_churn} in this window) · '
-            f'bars = universe volume, blue line = 50-day average (same volume the churn rule uses) · hover for details</div>'
+    return (f'<div class="chart"><div class="lab">Smallcap 100 · daily candles · last {m} sessions (~6 months) · 😠 = churn day ({n_churn} in this window) · hover for details</div>'
+            f'<div class="sub" style="margin:-2px 0 8px">Churn days are judged on the <b>whole market</b>, not the index alone: total shares traded across all ~1,500 stocks in your universe '
+            f'above 1.2× their 50-day average, on a day the index moved less than 0.5%. The bars below show that whole-market volume (blue line = its 50-day average); '
+            f'the faces are only drawn on the index candles for reference.</div>'
             f'<div class="cwrap"><svg viewBox="0 0 {W} {H}" preserveAspectRatio="none" style="width:100%;height:{H}px;display:block">{"".join(g)}</svg>'
             f'{"".join(faces)}<div class="yax">{yt}</div></div>'
             f'<svg viewBox="0 0 {W} {VH}" preserveAspectRatio="none" style="width:100%;height:{VH}px;display:block;margin-top:6px">{"".join(vbars)}</svg>'
@@ -680,12 +682,12 @@ a.dl{{color:{ACCENT}}}
 <div class="sub" style="margin-top:8px">Solid border = counts in the top score (1, 2, 3, 5, 6, 7) · no border = must be true (9) · dashed = caution / context, not counted.</div>
 <h2>Bottom signs <span class="sub">(green = on)</span></h2>
 <div class="bots">{bots}</div>
-<h2>Last {len(C)} sessions</h2>
+<h2>Charts</h2>
 {candle_chart(S)}
-<div class="chart"><div class="lab">Index · red = top zone, green = bottom zone · dates show when each zone began and ended (hover for any day)</div><div class="ztags">{zone_tags}</div>{ch_index}<div class="mtags">{month_tags}</div></div>
-<div class="chart"><div class="lab">Breadth: % of stocks above 21 EMA · lines at 15% (washout) and 30% (exit)</div>{ch_breadth}</div>
-<div class="chart"><div class="lab">Top score (0–6)</div>{ch_top}</div>
-<div class="chart"><div class="lab">Bottom score (0–6)</div>{ch_bot}</div>
+<div class="chart"><div class="lab">Index · last {len(C)} sessions (~1 year) · red = top zone, green = bottom zone · dates show when each zone began and ended (hover for any day)</div><div class="ztags">{zone_tags}</div>{ch_index}<div class="mtags">{month_tags}</div></div>
+<div class="chart"><div class="lab">Breadth · last {len(C)} sessions: % of stocks above 21 EMA · lines at 15% (washout) and 30% (exit)</div>{ch_breadth}</div>
+<div class="chart"><div class="lab">Top score (0–6) · last {len(C)} sessions</div>{ch_top}</div>
+<div class="chart"><div class="lab">Bottom score (0–6) · last {len(C)} sessions</div>{ch_bot}</div>
 <h2>Recent signal changes</h2>
 <table>{log}</table>
 {event_logs_html(S, cfg)}
