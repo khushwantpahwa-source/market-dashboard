@@ -38,7 +38,7 @@ def signs(r: pd.Series, cfg: dict):
         (6, "Breadth divergence", f"{div:.0f} pts", _band(div, 10, 25), "score", f"breadth {r['breadth']*100:.0f}% vs peak {r['breadth_peak60']*100:.0f}%"),
         (7, "Sellers wake up", f"{r['rpp5']:.2f}", _band(r["rpp5"], 0.30, 0.45), "score", "reverse pivots / stock, 5 days"),
         (8, "5 vs 10 EMA", ema_txt, ema_col, "caution", f"gap {gap:+.2f}%"),
-        (9, "Close to the high", f"{below_high:.1f}% below", _band(below_high, 2, 5, reverse=True), "gate", "60-session high · must be true"),
+        (9, "Close to the high", "at the high" if below_high < 0.05 else f"{below_high:.1f}% below", _band(below_high, 2, 5, reverse=True), "gate", "60-session high · must be true"),
         (10, "My last 3 trades", "your call", NEUTRAL, "caution", "check your own book"),
     ]
 
@@ -366,6 +366,175 @@ def _spark(x, y, w, h, colour, y_lines=(), fill_zones=None, ymin=None, ymax=None
     return f'<svg viewBox="0 0 {w} {h}" width="100%" preserveAspectRatio="none" role="img" aria-label="chart">{"".join(parts)}</svg>'
 
 
+
+RATIO_RULES = dict(avg=50, peak=60, slope=10, bloated=0.04, red_gap=-0.02, red_peak=-0.03, warn_score=3)
+
+
+def ratio_frame(S: pd.DataFrame, cfg: dict) -> pd.DataFrame:
+    """Smallcap index ÷ Nifty 50 ratio, its 50-day average, gap, distance from its 60-day peak, and zone."""
+    from pathlib import Path
+    f = Path(__file__).resolve().parent.parent / "data" / "other_indices.csv"
+    if not f.exists():
+        return pd.DataFrame()
+    o = pd.read_csv(f, parse_dates=["date"]).set_index("date")
+    if "Nifty 50" not in o.columns:
+        return pd.DataFrame()
+    q = RATIO_RULES
+    d = S[["close", "top_raw", "near_high"]].join(o["Nifty 50"].rename("n50"), how="inner").dropna(subset=["n50"])
+    d["R"] = d["close"] / d["n50"] * 1000
+    d["avg"] = d["R"].rolling(q["avg"]).mean()
+    d["gap"] = d["R"] / d["avg"] - 1
+    d["slope"] = d["avg"] / d["avg"].shift(q["slope"]) - 1
+    d["vs_peak"] = d["R"] / d["R"].rolling(q["peak"]).max() - 1
+
+    def zone(r):
+        if pd.isna(r["gap"]) or pd.isna(r["vs_peak"]):
+            return ""
+        if r["gap"] < q["red_gap"] or r["vs_peak"] < q["red_peak"]:
+            return "LAGGING"
+        if r["gap"] > q["bloated"]:
+            return "BLOATED"
+        if r["gap"] < 0 and pd.notna(r["slope"]) and r["slope"] < 0:
+            return "FADING"
+        return "LEADING" if r["gap"] >= 0 else "NEUTRAL"
+    d["zone"] = d.apply(zone, axis=1)
+    d["warning"] = (d["zone"] == "LAGGING") & d["near_high"].astype(bool) & (d["top_raw"] >= q["warn_score"])
+    return d
+
+
+ZONE_COL = {"LAGGING": HOT, "BLOATED": WARM, "FADING": WARM, "LEADING": CALM, "NEUTRAL": CALM, "": NEUTRAL}
+ZONE_TXT = {"LAGGING": "Small caps lagging Nifty", "BLOATED": "Small caps stretched vs Nifty", "FADING": "Leadership fading",
+            "LEADING": "Small caps leading", "NEUTRAL": "In line with Nifty", "": "—"}
+
+
+def _ratio_chart(d, w=1000, h=170):
+    d = d.dropna(subset=["avg"])
+    n = len(d)
+    if n < 2:
+        return ""
+    lo, hi = min(d["R"].min(), d["avg"].min()), max(d["R"].max(), d["avg"].max())
+    pad = (hi - lo) * 0.06 or 1
+    lo, hi = lo - pad, hi + pad
+    X = lambda i: 4 + (w - 8) * i / (n - 1)
+    Y = lambda v: h - (v - lo) / (hi - lo) * h
+    bw = (w - 8) / n + 0.6
+    parts = []
+    for i, z in enumerate(d["zone"]):
+        if z in ("LAGGING", "BLOATED", "FADING"):
+            parts.append(f'<rect x="{X(i)-bw/2:.1f}" y="0" width="{bw:.1f}" height="{h}" fill="{ZONE_COL[z]}" opacity="0.22"><title>{d.index[i]:%d %b %Y} · {ZONE_TXT[z]}</title></rect>')
+    for i in range(1, n):
+        if d.index[i].month != d.index[i - 1].month:
+            parts.append(f'<line x1="{X(i):.1f}" x2="{X(i):.1f}" y1="0" y2="{h}" stroke="{LINE}"/>')
+    pts = lambda col: " ".join(f"{X(i):.1f},{Y(v):.1f}" for i, v in enumerate(d[col]))
+    parts.append(f'<polyline points="{pts("avg")}" fill="none" stroke="{MUTED}" stroke-width="1.6" stroke-dasharray="5,4" vector-effect="non-scaling-stroke"/>')
+    parts.append(f'<polyline points="{pts("R")}" fill="none" stroke="#3B5BDB" stroke-width="2" vector-effect="non-scaling-stroke"/>')
+    return f'<svg viewBox="0 0 {w} {h}" preserveAspectRatio="none" style="width:100%;height:{h}px;display:block">{"".join(parts)}</svg>'
+
+
+def ratio_section(S: pd.DataFrame, cfg: dict) -> str:
+    d = ratio_frame(S, cfg)
+    if d.empty or d["gap"].dropna().empty:
+        return ('<h2>Small caps vs Nifty 50 <span class="sub">(context only, not scored)</span></h2>'
+                '<div class="sub">Nifty 50 history is still loading. This section fills in after the next run.</div>')
+    q = RATIO_RULES
+    r = d.iloc[-1]
+    prev = d.iloc[-3:-1][::-1]
+    def tile(title, val, fmt, col, sub):
+        hist = "".join(f'<span>{i:%d %b}: <b>{fmt(p[val])}</b></span>' for i, p in prev.iterrows())
+        return (f'<div class="card" style="border:1.5px dashed {TXT}"><div class="ct">{title}</div>'
+                f'<div class="cv" style="background:{col};color:{TXT_ON.get(col, TXT)}">{fmt(r[val])}</div>'
+                f'<div class="hist">{hist}</div><div class="sub">{sub}</div></div>')
+    pct = lambda x: f"{x*100:+.1f}%"
+    gap_col = HOT if r["gap"] < q["red_gap"] else (WARM if r["gap"] > q["bloated"] or r["gap"] < 0 else CALM)
+    pk_col = HOT if r["vs_peak"] < q["red_peak"] else (WARM if r["vs_peak"] < -0.015 else CALM)
+    sl_col = WARM if r["slope"] < 0 else CALM
+    zone_card = (f'<div class="card" style="border:1.5px dashed {TXT}"><div class="ct">Reading</div>'
+                 f'<div class="cv" style="background:{ZONE_COL[r["zone"]]};color:{TXT_ON.get(ZONE_COL[r["zone"]], TXT)}">{r["zone"].title()}</div>'
+                 f'<div class="hist">' + "".join(f'<span><i style="background:{ZONE_COL[p["zone"]]}"></i>{i:%d %b}: <b>{p["zone"].title()}</b></span>' for i, p in prev.iterrows()) +
+                 f'</div><div class="sub">{ZONE_TXT[r["zone"]]}</div></div>')
+    cards = (zone_card
+             + tile("Ratio", "R", lambda x: f"{x:,.1f}", CALM, "Smallcap 100 ÷ Nifty 50 × 1,000")
+             + tile("Gap vs 50-day avg", "gap", pct, gap_col, f"red below {q['red_gap']*100:.0f}% · amber above +{q['bloated']*100:.0f}% or below 0")
+             + tile("Ratio vs its 60-day peak", "vs_peak", pct, pk_col, f"red {q['red_peak']*100:.0f}% or more below its peak")
+             + tile("50-day avg trend (10 days)", "slope", lambda x: f"{x*100:+.2f}%", sl_col, "falling = small-cap leadership fading"))
+    warn = (f'<div style="background:{HOT};color:#fff;padding:9px 14px;border-radius:8px;margin:10px 0;font-weight:600">'
+            f'Combined warning: small caps lagging Nifty while the index is near its high and the top score is {int(r["top_raw"])}/6. '
+            f'In 2021–26, 44% of such days saw a 7%+ fall within 4 weeks (vs 10% otherwise).</div>') if r["warning"] else ""
+    rules = ('<div class="sub" style="margin-top:8px;line-height:1.6"><b>Benchmarks</b> · '
+             f'<span style="color:{HOT};font-weight:600">Lagging (red)</span>: gap below {q["red_gap"]*100:.0f}% or ratio {abs(q["red_peak"])*100:.0f}%+ below its 60-day peak · '
+             f'<span style="color:{ACCENT};font-weight:600">Stretched (amber)</span>: gap above +{q["bloated"]*100:.0f}% · '
+             f'<span style="color:{ACCENT};font-weight:600">Fading (amber)</span>: gap below 0 with the 50-day average falling · '
+             'Leading / in line: otherwise. '
+             f'Context only: on its own, "lagging" shows up on ~44% of days. It matters when the index is near its high and the top score is {q["warn_score"]}+ — then it is flagged above.</div>')
+    C = d.iloc[-cfg.get("history_days_on_charts", 250):]
+    return (f'<h2>Small caps vs Nifty 50 <span class="sub">(context only, not scored)</span></h2>'
+            f'{warn}<div class="cards rcards">{cards}</div>'
+            f'<div class="chart"><div class="lab">Ratio (blue) vs its 50-day average (dashed) · red shading = lagging, amber = stretched or fading</div>'
+            f'{_ratio_chart(C)}<div class="mtags">{_month_labels(C.index)}</div></div>{rules}')
+
+
+
+def candle_chart(S: pd.DataFrame, n: int = 130) -> str:
+    """Smallcap index candlesticks with universe volume; churn days marked with a face."""
+    from pathlib import Path
+    f = Path(__file__).resolve().parent.parent / "data" / "history.csv"
+    if not f.exists():
+        return ""
+    h = pd.read_csv(f, parse_dates=["date"]).set_index("date")[["open", "high", "low", "vol_day_cnt", "vol50_cnt"]]
+    d = S[["close", "ret", "vol_vs50", "churn_day"]].join(h, how="left").iloc[-n:].copy()
+    need = {"open", "high", "low", "close"}
+    if not need.issubset(d.columns) or d[list(need)].isna().all().any():
+        return ""
+    d = d.dropna(subset=list(need))
+    m = len(d)
+    W, H, VH = 1000, 300, 90
+    lo, hi = d["low"].min(), d["high"].max()
+    pad = (hi - lo) * 0.10
+    lo, hi = lo - pad * 0.4, hi + pad
+    X = lambda i: 6 + (W - 12) * (i + 0.5) / m
+    Y = lambda v: H - (v - lo) / (hi - lo) * H
+    bw = max((W - 12) / m * 0.62, 1.5)
+    up_c, dn_c = "#1E8A5A", "#D94A3A"
+    g, vbars = [], []
+    vmax = (d["vol_day_cnt"].max() or 1) * 1.05
+    avg = d["vol50_cnt"] / 50
+    for i, (dt_, r) in enumerate(d.iterrows()):
+        c = up_c if r["close"] >= r["open"] else dn_c
+        x = X(i)
+        g.append(f'<line x1="{x:.1f}" x2="{x:.1f}" y1="{Y(r["high"]):.1f}" y2="{Y(r["low"]):.1f}" stroke="{c}" stroke-width="1" vector-effect="non-scaling-stroke"/>')
+        y1, y2 = Y(max(r["open"], r["close"])), Y(min(r["open"], r["close"]))
+        g.append(f'<rect x="{x-bw/2:.1f}" y="{y1:.1f}" width="{bw:.1f}" height="{max(y2-y1, 0.8):.1f}" fill="{c}"><title>{dt_:%d %b %Y} · O {r["open"]:,.0f} H {r["high"]:,.0f} L {r["low"]:,.0f} C {r["close"]:,.0f}</title></rect>')
+        if pd.notna(r.get("vol_day_cnt")):
+            vh = r["vol_day_cnt"] / vmax * VH
+            churn = bool(r.get("churn_day", False))
+            vbars.append(f'<rect x="{x-bw/2:.1f}" y="{VH-vh:.1f}" width="{bw:.1f}" height="{vh:.1f}" fill="{c}" opacity="{0.95 if churn else 0.45}">'
+                         f'<title>{dt_:%d %b %Y} · volume {r["vol_vs50"]:.2f}× 50-day avg{" · CHURN DAY" if churn else ""}</title></rect>')
+    for i in range(1, m):
+        if d.index[i].month != d.index[i - 1].month:
+            g.insert(0, f'<line x1="{X(i)-((W-12)/m)/2:.1f}" x2="{X(i)-((W-12)/m)/2:.1f}" y1="0" y2="{H}" stroke="{LINE}"/>')
+    ap = " ".join(f"{X(i):.1f},{VH - a / vmax * VH:.1f}" for i, a in enumerate(avg) if pd.notna(a))
+    vbars.append(f'<polyline points="{ap}" fill="none" stroke="#3B5BDB" stroke-width="1.6" vector-effect="non-scaling-stroke"/>')
+    faces, last_i, lift = [], -99, 0
+    for i, (dt_, r) in enumerate(d.iterrows()):
+        if bool(r.get("churn_day", False)):
+            lift = lift + 20 if i - last_i <= 2 else 0   # stack faces on neighbouring days
+            last_i = i
+            faces.append(f'<span class="face" title="Churn day {dt_:%d %b %Y}: volume {r["vol_vs50"]:.2f}× avg, index {r["ret"]*100:+.2f}%" '
+                         f'style="left:{100 * X(i) / W:.2f}%;top:{max(Y(r["high"]) - 26 - lift, 0):.0f}px">😠</span>')
+    months = "".join(f'<span style="left:{100 * X(i) / W:.2f}%">{d.index[i]:%b}</span>' for i in range(1, m) if d.index[i].month != d.index[i - 1].month)
+    step = next(x for x in (100, 200, 250, 500, 1000, 2000, 2500, 5000) if (hi - lo) / x <= 6)
+    ticks = [v for v in range(int(lo // step + 1) * step, int(hi), step)]
+    yt = "".join(f'<span style="top:{Y(v) - 7:.0f}px">{v:,.0f}</span>' for v in ticks)
+    g = [f'<line x1="0" x2="{W}" y1="{Y(v):.1f}" y2="{Y(v):.1f}" stroke="{LINE}" stroke-dasharray="2,4"/>' for v in ticks] + g
+    n_churn = int(d["churn_day"].astype(bool).sum()) if "churn_day" in d else 0
+    return (f'<div class="chart"><div class="lab">Smallcap 100 · daily candles, last {m} sessions · 😠 = churn day ({n_churn} in this window) · '
+            f'bars = universe volume, blue line = 50-day average (same volume the churn rule uses) · hover for details</div>'
+            f'<div class="cwrap"><svg viewBox="0 0 {W} {H}" preserveAspectRatio="none" style="width:100%;height:{H}px;display:block">{"".join(g)}</svg>'
+            f'{"".join(faces)}<div class="yax">{yt}</div></div>'
+            f'<svg viewBox="0 0 {W} {VH}" preserveAspectRatio="none" style="width:100%;height:{VH}px;display:block;margin-top:6px">{"".join(vbars)}</svg>'
+            f'<div class="mtags">{months}</div></div>')
+
+
 def page(S: pd.DataFrame, cfg: dict, meta: dict) -> str:
     S = S[S["breadth"].notna()]
     r = S.iloc[-1]
@@ -396,10 +565,15 @@ def page(S: pd.DataFrame, cfg: dict, meta: dict) -> str:
     ])
 
     cards = []
+    prev = [(S.index[-1 - k], {x[0]: x for x in signs(S.iloc[-1 - k], cfg)}) for k in (1, 2) if len(S) > k]
     for no, name, val, col, kind, hint in signs(r, cfg):
         border = {"score": f"1.5px solid {TXT}", "gate": "1.5px solid transparent", "caution": f"1.5px dashed {TXT}"}[kind]
+        hist = ""
+        if no != 10 and prev:
+            hist = '<div class="hist">' + "".join(
+                f'<span><i style="background:{p[no][3]}"></i>{d:%d %b}: <b>{html.escape(p[no][2])}</b></span>' for d, p in prev) + "</div>"
         cards.append(f'<div class="card" style="border:{border}"><div class="ct"><span class="no">{no}</span>{html.escape(name)}</div>'
-                     f'<div class="cv" style="background:{col};color:{TXT_ON.get(col, TXT)}">{html.escape(val)}</div>'
+                     f'<div class="cv" style="background:{col};color:{TXT_ON.get(col, TXT)}">{html.escape(val)}</div>{hist}'
                      f'<div class="sub">{html.escape(hint)}</div>'
                      f'<div class="leg">{legend_html(no)}</div></div>')
     bots = "".join(f'<div class="bchip" style="background:{GOOD if on else CALM};color:{"#fff" if on else TXT}">'
@@ -475,6 +649,9 @@ h1{{font-size:28px;margin:0 0 4px;letter-spacing:-.3px}} h2{{font-size:17px;marg
 .gt td{{padding:6px 8px;border-top:1px solid {LINE};vertical-align:top}} .gt td:first-child{{width:28%;color:{TXT};font-weight:600}} .gt td:last-child{{color:{BODY}}}
 @media(max-width:640px){{.gt td{{display:block;width:auto!important;border:0;padding:3px 0}} .gt tr{{display:block;border-top:1px solid {LINE};padding:6px 0}}}}
 .scroll{{overflow-x:auto}} .ev{{font-size:12.5px;border-collapse:collapse;width:100%}} .ev td{{padding:5px 8px;border-top:1px solid {LINE};color:{BODY}}} .ev th{{background:{LINE};color:{TXT};text-align:left;padding:6px 8px;font-weight:600;white-space:nowrap}} .ev td{{white-space:nowrap;width:auto!important}} .ref{{color:{ACCENT};font-size:12.5px}}
+.hist{{display:flex;gap:10px;flex-wrap:wrap;font-size:11.5px;color:{MUTED};margin:5px 0 2px}} .hist i{{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:4px;border:1px solid {LINE};vertical-align:0}} .hist b{{color:{TXT};font-weight:600}}
+.rcards{{grid-template-columns:repeat(5,minmax(0,1fr))}} @media(max-width:640px){{.rcards{{grid-template-columns:repeat(2,minmax(0,1fr))}}}}
+.cwrap{{position:relative}} .face{{position:absolute;transform:translateX(-50%);font-size:18px;line-height:1;cursor:default}} .yax span{{position:absolute;right:2px;font-size:10.5px;color:{MUTED};background:{CARD};padding:0 2px}}
 .leg{{border-top:1px solid {LINE};padding-top:6px;margin-top:auto}} .leg:empty{{display:none}}
 .cv{{font-size:17px;font-weight:700;border-radius:6px;padding:7px;text-align:center}}
 .bots{{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}}
@@ -504,6 +681,7 @@ a.dl{{color:{ACCENT}}}
 <h2>Bottom signs <span class="sub">(green = on)</span></h2>
 <div class="bots">{bots}</div>
 <h2>Last {len(C)} sessions</h2>
+{candle_chart(S)}
 <div class="chart"><div class="lab">Index · red = top zone, green = bottom zone · dates show when each zone began and ended (hover for any day)</div><div class="ztags">{zone_tags}</div>{ch_index}<div class="mtags">{month_tags}</div></div>
 <div class="chart"><div class="lab">Breadth: % of stocks above 21 EMA · lines at 15% (washout) and 30% (exit)</div>{ch_breadth}</div>
 <div class="chart"><div class="lab">Top score (0–6)</div>{ch_top}</div>
