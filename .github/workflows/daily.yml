@@ -32,10 +32,10 @@ jobs:
     timeout-minutes: 330
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy2.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -54,8 +54,16 @@ jobs:
           git add data docs
           git diff --cached --quiet || git commit -m "Data update $(date -u +%F)"
           git push
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: docs
-      - uses: actions/deploy-pages@v4
+      # Publish the page. If GitHub Pages hiccups, wait 90 seconds and try once more.
+      - uses: actions/deploy-pages@v5
         id: deploy
+        continue-on-error: true
+      - name: Wait before retrying publish
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 90
+      - uses: actions/deploy-pages@v5
+        id: deploy2
+        if: steps.deploy.outcome == 'failure'
