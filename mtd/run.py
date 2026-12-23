@@ -47,6 +47,29 @@ def load_panel() -> pd.DataFrame:
     return pd.DataFrame(columns=["date", "symbol", "series", "open", "close", "volume", "value_lakh"])
 
 
+
+ARCHIVE = ROOT / "data" / "archive"
+
+
+def archive_months(panel: pd.DataFrame):
+    """Save each calendar month of stock-level data as data/archive/stocks_YYYY-MM.csv.gz.
+    Past months are written once (or replaced if a rebuild brings more days); the latest month is refreshed every run. Nothing is ever deleted."""
+    if panel.empty:
+        return
+    ARCHIVE.mkdir(parents=True, exist_ok=True)
+    months = panel["date"].dt.to_period("M")
+    latest = months.max()
+    for m, part in panel.groupby(months):
+        f = ARCHIVE / f"stocks_{m}.csv.gz"
+        fuller = False
+        if f.exists() and m != latest:   # a rebuild may bring more days for a month saved earlier
+            try:
+                fuller = part["date"].nunique() > pd.read_csv(f, usecols=["date"])["date"].nunique()
+            except Exception:
+                fuller = True
+        if m == latest or not f.exists() or fuller:
+            part.sort_values(["date", "symbol", "series"]).to_csv(f, index=False, compression="gzip")
+
 def fetch_days(sess, days, cfg, want_index=True, log=print):
     """Download bhavcopy (+ index) for each day; skip holidays."""
     frames, idx = [], {}
@@ -149,7 +172,8 @@ def main(argv=None):
                 new.index.name = "date"
                 hist = pd.concat([hist, new]).sort_index()
                 hist = hist[~hist.index.duplicated(keep="last")]
-            # keep the stock file small
+            archive_months(panel)   # permanent monthly copies of every stock's daily data
+            # keep the working stock file small
             keep = sorted(panel["date"].unique())[-KEEP_DAYS:]
             panel = panel[panel["date"].isin(keep)]
             panel.to_csv(PANEL, index=False, compression="gzip")
