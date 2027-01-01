@@ -1434,7 +1434,7 @@ date,close,breadth,top_score,bottom_score,exit_rule,buy_confirmed,ema5_above_10,
 2026-05-19,17863.5500,0.4358,0.0000,0.0000,False,False,False,
 2026-05-20,17870.9000,0.4572,0.0000,0.0000,False,False,False,
 2026-05-21,17983.0500,0.5088,0.0000,0.0000,False,False,False,
-2026-05-22,17956.2000,0.5121,0.0000,0.0000,False,False,False,
+2026-05-22,17956.2000,0.5125,0.0000,0.0000,False,False,False,
 2026-05-25,18202.7000,0.6244,0.0000,0.0000,False,False,True,
 2026-05-26,18267.2000,0.6298,0.0000,0.0000,False,False,True,
 2026-05-27,18294.3000,0.6265,0.0000,0.0000,False,False,True,
@@ -1587,3 +1587,4 @@ date,close,breadth,top_score,bottom_score,exit_rule,buy_confirmed,ema5_above_10,
 2026-12-29,19640.4500,0.2570,0.0000,0.0000,False,False,False,
 2026-12-30,19259.5500,0.2011,0.0000,0.0000,True,False,False,EXIT RULE ON
 2026-12-31,19322.5500,0.2604,0.0000,0.0000,True,False,False,EXIT RULE ON
+2027-01-01,19336.9000,0.2884,0.0000,0.0000,True,False,False,EXIT RULE ON
